@@ -15,6 +15,7 @@ import (
 const (
 	SourceLearned = "learned"
 	SourceDefault = "default"
+	SourceProfile = "profile" // a base_load built-in profile overrides learning
 )
 
 // MaxAge is how long a cached Result is used.

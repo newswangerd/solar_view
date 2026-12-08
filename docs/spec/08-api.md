@@ -91,7 +91,7 @@
 | `GET /api/power-plants/{id}/forecast` | – | `Forecast`, or 404 `no_data` |
 | `POST /api/power-plants/{id}/forecast/run` | – | `Forecast` (synchronous `RunNow`) |
 | `GET /api/power-plants/{id}/accuracy?days=14` | – | `[{hour_start, predicted_w, actual_w, curtailed}]` |
-| `GET /api/power-plants/{id}/base-load` | – | `{hour_w:[24], source:[24], computed_at}` |
+| `GET /api/power-plants/{id}/base-load` | – | `{hour_w:[24], source:[24], computed_at}`. `source` is `learned`, `default` or `profile` (see `06-forecast.md`). |
 | `GET /api/power-plants/{id}/alerts?state=active\|resolved\|all` | – | `[Alert]`, including `plugin_error` alerts for referenced instances |
 
 **Snapshot query rules:**
@@ -126,8 +126,24 @@
 | `PUT /api/power-plants/{id}/load-profiles/order` | `{"ids":[...]}`, highest priority first, must contain exactly all profile IDs | `[LoadProfile]` |
 | `POST /api/load-profiles/{id}/resume` | – | 204 |
 | `POST /api/load-profiles/validate-condition` | `{"condition"}` | `{"ok":bool,"error":string}` |
+| `GET /api/builtin-profiles` | – | `[{name,title,description,kind,mandatory,config_schema}]` from `builtin.List()` |
 | `GET /api/load-profile-templates` | – | `[{name,title,description,config_schema}]` |
 | `POST /api/load-profile-templates/{name}/instantiate` | `{"config":{...}}` | `LoadProfile` draft (not saved) |
+
+**Creating a built-in profile.** Use the normal create endpoint with `builtin` and
+`builtin_config` set:
+
+```json
+{ "name": "Base load", "enabled": true, "builtin": "constant-base-load", "builtin_config": { "power_w": 300 } }
+```
+
+**Validation and storage** (`02-data.md`):
+1. The built-in must exist.
+2. `builtin_config` must validate against its schema; errors go under
+   `fields["builtin_config/<pointer>"]`.
+3. Mandatory built-ins have their scheduling fields cleared.
+4. At most one enabled `base_load` built-in per plant.
+5. `PUT` must not change `builtin`. If it does, return 400 `fields.builtin = "cannot be changed"`.
 
 **Reordering.** Assign priorities `n, n−1, …, 1` in one transaction. To avoid violating the
 unique constraint along the way, first set all priorities to their negative values, then set

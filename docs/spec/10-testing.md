@@ -31,6 +31,23 @@ a database use `store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))`.
 | Snow new | snow_depth 5, snowfall 1 cm in a 1-hour period, step 1 h | Covered becomes true |
 | Snow depth 0 | any | Covered false |
 
+## store (M1, then each milestone)
+
+- `Open` twice on the same file works, and every record type has a table (exists in the
+  boilerplate).
+- Deleting a plant cascades to its profiles (exists in the boilerplate). Add the same check
+  for snapshots, weather, forecasts and alerts' deliveries as you implement them.
+- Every store method gets a round-trip test: write a model value, read it back, compare.
+  Include zero-value updates (e.g. `enabled` true → false) to catch GORM's
+  `Updates(struct)` skipping zero values.
+
+## profile/builtin (exists in the boilerplate)
+
+- `constant-base-load` returns its configured power, and rejects negative power.
+- An unknown name returns an error.
+- Every registered built-in has an object `config_schema`.
+- When you add a built-in, add its own `PowerW` test.
+
 ## profile (M7)
 
 - `InWindows`:
@@ -69,6 +86,8 @@ chosen so `tCell = 25`, so PV W = POA. Use `step_minutes = 60` and `horizon_hour
 | Weather missing | weather only for the first 5 hours | 5 steps, `TruncatedReason = "weather_missing"` |
 | DST | America/Denver, t0 = 2026-11-01 06:00 UTC, 24 h | local hours in the steps go 00, 01, 01, 02, … (repeated hour), and windows are evaluated in local time |
 | Curtailment event | PV 5000, base 0, soc 100 | one `curtailment` event per local day |
+| Built-in base load | `BaseLoad` = 500 every hour, plus an enabled `constant-base-load` with `power_w` 200 | every step `BaseLoadW` = 200 (learned value ignored); the profile's decision is `Running`, `PowerW` 200, reason `mandatory`; `ProfileLoadW` excludes it |
+| Mandatory load never blocked | a test-only mandatory `load` built-in of 4000 W registered in the test, max output 3000 | reason `mandatory`; `UnmetW` > 0; no `profile_blocked` event for it |
 
 ## baseload and calibration (M10)
 

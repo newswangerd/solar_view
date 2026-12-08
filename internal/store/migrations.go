@@ -1,78 +1,63 @@
 package store
 
 import (
-	"context"
-	"embed"
 	"fmt"
-	"io/fs"
-	"sort"
-	"strconv"
-	"strings"
 	"time"
+
+	"gorm.io/gorm"
 )
 
-//go:embed migrations/*.sql
-var migrationsFS embed.FS
+// schemaMigration records applied Go migrations.
+type schemaMigration struct {
+	Version   int   `gorm:"primaryKey"`
+	AppliedAt int64 `gorm:"not null"`
+}
 
-// migrate applies every migration in migrations/ that has not been applied
-// yet, each in its own transaction, in file-name order.
-func (s *Store) migrate(ctx context.Context) error {
-	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
-		version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)`); err != nil {
-		return fmt.Errorf("creating schema_migrations: %w", err)
+func (schemaMigration) TableName() string { return "schema_migrations" }
+
+// migration is a schema or data change that AutoMigrate cannot do on its
+// own: renaming or dropping columns, changing types, backfilling data.
+type migration struct {
+	Version int
+	Name    string
+	Up      func(tx *gorm.DB) error
+}
+
+// migrations is the ordered list of explicit migrations. Append only; never
+// edit or reorder an entry that has shipped. Each runs in its own
+// transaction AFTER AutoMigrate, exactly once.
+var migrations = []migration{
+	// Example:
+	// {Version: 1, Name: "rename foo to bar", Up: func(tx *gorm.DB) error {
+	//     return tx.Migrator().RenameColumn(&someRecord{}, "foo", "bar")
+	// }},
+}
+
+// migrate runs AutoMigrate for every record type, then any explicit
+// migrations that have not been applied yet.
+func (s *Store) migrate() error {
+	if err := s.db.AutoMigrate(&schemaMigration{}); err != nil {
+		return fmt.Errorf("migrating schema_migrations: %w", err)
 	}
-
-	entries, err := fs.ReadDir(migrationsFS, "migrations")
-	if err != nil {
-		return fmt.Errorf("reading migrations: %w", err)
+	if err := s.db.AutoMigrate(allRecords...); err != nil {
+		return fmt.Errorf("auto-migrating schema: %w", err)
 	}
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".sql") {
-			names = append(names, e.Name())
-		}
-	}
-	sort.Strings(names)
-
-	for _, name := range names {
-		prefix, _, ok := strings.Cut(name, "_")
-		if !ok {
-			return fmt.Errorf("migration %q: name must be NNNN_description.sql", name)
-		}
-		version, err := strconv.Atoi(prefix)
-		if err != nil {
-			return fmt.Errorf("migration %q: %w", name, err)
-		}
-
-		var exists int
-		if err := s.db.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, version).Scan(&exists); err != nil {
-			return fmt.Errorf("checking migration %d: %w", version, err)
-		}
-		if exists > 0 {
-			continue
-		}
-
-		sqlBytes, err := migrationsFS.ReadFile("migrations/" + name)
-		if err != nil {
-			return fmt.Errorf("reading migration %q: %w", name, err)
-		}
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
+	for _, m := range migrations {
+		var count int64
+		if err := s.db.Model(&schemaMigration{}).Where("version = ?", m.Version).Count(&count).Error; err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, string(sqlBytes)); err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("applying migration %q: %w", name, err)
+		if count > 0 {
+			continue
 		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`,
-			version, time.Now().UnixMilli()); err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("recording migration %q: %w", name, err)
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("committing migration %q: %w", name, err)
+		err := s.db.Transaction(func(tx *gorm.DB) error {
+			if err := m.Up(tx); err != nil {
+				return err
+			}
+			return tx.Create(&schemaMigration{Version: m.Version, AppliedAt: time.Now().UnixMilli()}).Error
+		})
+		if err != nil {
+			return fmt.Errorf("migration %d (%s): %w", m.Version, m.Name, err)
 		}
 	}
 	return nil

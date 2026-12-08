@@ -510,6 +510,15 @@ Load profiles can be created from templates with their own JSONSchema configurat
 example, an EV charging template asks for the charger's power and the daily energy needed, and
 produces a flexible profile.
 
+### Built-in Profiles
+
+Built-in profiles are load profiles whose behaviour is written in Go and shipped with the app.
+Unlike templates, they stay linked to their code: the forecast engine asks them for their
+power at every step. Each built-in lives in its own file in `internal/profile/builtin/`.
+
+The first built-in is **Constant base load**. It's an always-on load with a fixed power, and
+it replaces the learned base load for the power plant. More built-ins will be added later.
+
 ## Storage and Scheduling
 
 - Snapshots, configuration and forecasts are stored in SQLite.
@@ -575,7 +584,8 @@ repository layout, build order, database schema, exact algorithms and the HTTP A
   in the Go binary
 - JSONSchema (https://json-schema.org/): configuration options for load profiles and plugins
   are defined via JSONSchema objects
-- SQLite: storage for snapshots, configuration and forecasts
+- SQLite + GORM (https://gorm.io): storage for snapshots, configuration and forecasts, accessed
+  only through the GORM ORM with a pure-Go SQLite driver (no cgo)
 
 ## UI
 

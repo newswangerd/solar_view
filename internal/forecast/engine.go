@@ -9,6 +9,7 @@ import (
 
 	"solarview/internal/model"
 	"solarview/internal/profile"
+	"solarview/internal/profile/builtin"
 	"solarview/internal/solar"
 )
 
@@ -19,11 +20,19 @@ type ProfileInit struct {
 	EnergyTodayWh float64
 }
 
+// BuiltinProfile is a configured built-in profile plus its definition flags.
+type BuiltinProfile struct {
+	Instance  builtin.Instance
+	Kind      builtin.Kind
+	Mandatory bool
+}
+
 // Input is everything the engine needs. The engine does no I/O.
 type Input struct {
 	Plant           model.PowerPlant
 	Profiles        []model.LoadProfile           // enabled only, priority descending
 	Conditions      map[string]*profile.Condition // by profile ID
+	Builtins        map[string]BuiltinProfile     // by profile ID, only for built-in profiles
 	Start           time.Time                     // t0, already truncated to the step
 	StartSOC        float64
 	Weather         []model.WeatherSnapshot    // sorted by PeriodStart

@@ -40,6 +40,7 @@ type ForecastStep struct {
 
 // Profile decision reasons.
 const (
+	ReasonMandatory      = "mandatory" // mandatory built-in profile, always runs
 	ReasonRunning        = "running"
 	ReasonKeptRunning    = "kept_running"
 	ReasonOutsideHours   = "outside_hours"

@@ -65,7 +65,11 @@ happens naturally.
 
 ## Hourly rollup
 
-`rollupHour(ctx, plantID, hourStart)`:
+`store.RollupHour(ctx, plantID, hourStart)`. This is the one place raw SQL is allowed: run
+the statement below with `s.db.WithContext(ctx).Exec(sql, plantID, ms(hourStart))`.
+GORM's `Exec` supports `?` placeholders. Because `?1`/`?2` numbered placeholders aren't
+reliable with every driver, either use `sql.Named` or pass the arguments in order with plain
+`?`, repeating them where the statement reuses them.
 
 ```sql
 INSERT INTO plant_hourly (power_plant_id, hour_start, samples, soc_avg, soc_max, pv_avg_w,

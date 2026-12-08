@@ -60,14 +60,15 @@ solar_view/
 │   ├── app/                      wiring: builds every component, starts/stops them
 │   ├── config/                   command-line flags + environment variables
 │   ├── model/                    domain types shared by all packages, plus validation
-│   ├── store/                    SQLite access; migrations/ holds embedded *.sql files
+│   ├── store/                    GORM data access; records.go = schema, migrations.go = AutoMigrate + explicit migrations
 │   ├── secrets/                  AES-GCM encryption of plugin secrets
 │   ├── auth/                     password hashing, sessions
 │   ├── tz/                       latitude/longitude → IANA time zone
 │   ├── plugin/                   plugin loader, registry, watcher, runtime, host API, installer
 │   ├── ingest/                   polling scheduler, snapshot aggregation, hourly rollups, retention
 │   ├── solar/                    solar position, irradiance, PV power model, snow (pure)
-│   ├── profile/                  load profile rules, hours windows, expr conditions (pure)
+│   ├── profile/                  load profile rules, hours windows, expr conditions, templates (pure)
+│   │   └── builtin/              built-in profiles written in Go (one file per built-in)
 │   ├── forecast/                 forecast engine (pure) + runner (loads data, saves results)
 │   ├── baseload/                 base load learning
 │   ├── calibration/              PV calibration factor + curtailment inference
@@ -94,14 +95,15 @@ Arrows mean "may import". Never create a cycle.
 cmd → app → everything below
 api → {store, auth, secrets, plugin, forecast, ingest, alert, control, baseload, profile, tz, model}
 ingest → {store, plugin, model}
-forecast (runner.go) → {store, baseload, solar, profile, model}
-forecast (engine.go) → {solar, profile, model}  ← pure, no store
+forecast (runner.go) → {store, baseload, solar, profile, profile/builtin, model}
+forecast (engine.go) → {solar, profile, profile/builtin, model}  ← pure, no store
 alert → {store, plugin, model}
 control → {store, plugin, model}
 baseload, calibration → {store, solar, model}
 plugin → {store, secrets, model}
 store → {model}
 solar, profile → {model}
+profile/builtin → {profile, model}
 model → (standard library only)
 ```
 
@@ -128,7 +130,9 @@ that aren't built yet return 501 `not_implemented`.
 
 **Already implemented:**
 - `internal/config` (with tests)
-- Store `Open` + migrations (with tests)
+- Store `Open` with GORM, every table as a record type, AutoMigrate + the explicit
+  migration runner (with tests, including cascade deletes)
+- The built-in profile registry and the `constant-base-load` built-in (with tests)
 - `secrets.Box` Encrypt/Decrypt + key file handling
 - Password hashing and token helpers in `auth`
 - `tz.Lookup`
@@ -157,7 +161,8 @@ Use exactly these modules. Don't add others without a `// DECISION:` comment.
 | `github.com/dop251/goja` | JavaScript runtime for plugins |
 | `github.com/expr-lang/expr` | Load profile condition expressions |
 | `github.com/fsnotify/fsnotify` | Watching the plugin directory |
-| `modernc.org/sqlite` | Pure-Go SQLite driver (no cgo, so the binary stays static) |
+| `gorm.io/gorm` | ORM for all database access |
+| `github.com/glebarez/sqlite` | Pure-Go SQLite driver for GORM, built on `modernc.org/sqlite`. No cgo, so the binary stays static. **Do not** use `gorm.io/driver/sqlite`: it needs cgo. |
 | `github.com/santhosh-tekuri/jsonschema/v6` | Validating plugin config against `config_schema` |
 | `golang.org/x/crypto` | `bcrypt` for the password hash |
 | `github.com/ringsaturn/tzf` | Latitude/longitude → time zone |
@@ -175,7 +180,7 @@ meet its acceptance check before you start the next one.
 
 | # | Milestone | Acceptance check |
 |---|---|---|
-| M1 | Config, data directory, store with migrations, HTTP server with `/api/health`, SPA serving from embed | `make build && ./bin/solarview --data-dir /tmp/sv` serves `/api/health` → `{"status":"ok"}` and creates `/tmp/sv/solarview.db` |
+| M1 | Config, data directory, GORM store with AutoMigrate, HTTP server with `/api/health`, SPA serving from embed | `make build && ./bin/solarview --data-dir /tmp/sv` serves `/api/health` → `{"status":"ok"}` and creates `/tmp/sv/solarview.db` |
 | M2 | Auth: setup, login, logout, session middleware | Every `/api/*` route except health, session, setup and login returns 401 without a cookie |
 | M3 | Secrets, plugin loader, registry, runtime + host API, bundled install/update, watcher | Bundled plugins appear in `GET /api/plugins`. Editing `<data>/plugins/demo-inverter/index.js` changes the reported version within 2 s, with no restart |
 | M4 | Plugin instance CRUD, power plant CRUD, load profile CRUD, time zone lookup, validation | Can create a plant with the demo inverter and Open-Meteo through the API. Invalid input returns 400 with field errors |

@@ -37,9 +37,10 @@ unreadable.
 
 1. Create the data directory and plugin directory if missing.
 2. Load or create `secret.key` → `secrets.NewBox(key)`.
-3. Open the store: `store.Open(ctx, path)`. This sets pragmas
-   `journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=5000` and
-   `synchronous=NORMAL`, then runs migrations.
+3. Open the store: `store.Open(ctx, path)`. This opens GORM with the `glebarez/sqlite` driver
+   and sets pragmas `journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=5000` and
+   `synchronous=NORMAL` in the DSN. It then runs AutoMigrate and any pending explicit
+   migrations (`02-data.md` § Database).
 4. Install or update bundled plugins: `plugin.InstallBundled(bundledFS, pluginDir, backupDir)`.
 5. Load all plugins: `registry.LoadAll(ctx)`. Load errors are recorded in the registry, not
    returned.
@@ -71,7 +72,6 @@ All static files are embedded with `embed.FS`:
 |---|---|---|
 | UI build output | `web/dist/` | `web/embed.go` → `web.Dist() fs.FS` (`//go:embed all:dist`) |
 | Bundled plugins | `plugins/<name>/` | `plugins/embed.go` → `var FS embed.FS` (`//go:embed all:*`, excluding `embed.go` at read time) |
-| SQL migrations | `internal/store/migrations/*.sql` | `internal/store/migrations.go` |
 | Load profile templates | `internal/profile/templates/*.json` | `internal/profile/templates.go` |
 
 `web/dist/` contains only `.gitkeep` in git. The Vite build writes into it. If `index.html`

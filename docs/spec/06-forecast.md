@@ -88,6 +88,46 @@ Ship these templates:
 | `water-heater` | Flexible, hours 10:00–16:00, min SOC 70 | `power_w`, `max_energy.amount_wh` |
 | `washing-machine` | **Non-flexible**, hours 09:00–15:00, min SOC 50 | `power_w`, `max_energy.amount_wh` (energy per cycle) |
 
+### Built-in profiles (`internal/profile/builtin`)
+
+A built-in profile is a profile behaviour written in Go and shipped with the app. It differs
+from a template:
+- A **template** pre-fills a normal profile once.
+- A **built-in** stays linked to its Go code. The engine asks it for its power at **every
+  step**.
+
+A load profile uses a built-in by setting `builtin` (the built-in's name) and
+`builtin_config` (validated against its `config_schema`).
+
+**Definition fields** (`builtin.Definition`):
+
+| Field | Meaning |
+|---|---|
+| `Name` | Stable ID stored in `LoadProfile.Builtin`. Never rename a shipped built-in. |
+| `Title`, `Description` | Shown in the UI |
+| `Kind` | `base_load`: the power **replaces** the learned/default base load. `load`: the power is a normal profile load. |
+| `Mandatory` | `true`: always runs. Hours, SOC, condition, energy limit and power limits are ignored, and it is never blocked. `false`: goes through the normal scheduling passes, with `power_w` replaced by `PowerW(env)`. |
+| `ConfigSchema` | JSON Schema for `builtin_config` |
+| `New(config)` | Parses the config and returns an `Instance` with `PowerW(env profile.Env) float64` (pure, fast, ≥ 0) |
+
+**Adding a built-in.** Create one file in `internal/profile/builtin/` that calls
+`Register(Definition{...})` from `init()`. Add a test to `builtin_test.go`. Nothing else needs
+to change: the API, UI and engine discover built-ins through `builtin.List()` and
+`builtin.Get()`.
+
+**Shipped built-ins:**
+
+| Name | Kind | Mandatory | Config | Power |
+|---|---|---|---|---|
+| `constant-base-load` | `base_load` | yes | `{ "power_w": number ≥ 0 }` (default 300) | `power_w` at every step |
+
+More built-ins will be specified later.
+
+**Runner.** For each enabled profile with `builtin != ""`, call
+`builtin.Instantiate(p.Builtin, p.BuiltinConfig)`. Put the result in
+`Input.Builtins[p.ID] = BuiltinProfile{Instance, Kind, Mandatory}`. If instantiation fails
+(this shouldn't happen after validation), skip the profile and log an error.
+
 ## Engine (`internal/forecast/engine.go`), pure
 
 ```go
@@ -134,7 +174,17 @@ func Run(in Input) model.Forecast
       `snow[a].Step(w, tilt, poaUnshaded, dt, periodHours(w))`.
    3. Compute `pv = PlantPower(...)` at `mid` with the arrays' `SnowCovered` and
       `in.Calibration`. Also compute the P10/P90 bands.
-3. `base = BaseLoad[local.Hour()]`. `idle = inverter.idle_w`.
+3. **Base load.**
+   - If any profile in `Input.Builtins` has `Kind == base_load`:
+     `base = Σ PowerW(env)` over those profiles, and the learned/default base load is
+     **not** used. Build `env` as in step 5, with `load_power = idle` and `base_load = 0`.
+   - Otherwise `base = BaseLoad[local.Hour()]`.
+
+   Base-load built-ins are recorded in `decisions` with `Running = true`,
+   `PowerW = their power` and reason `mandatory`. They are **not** added to `allocated`; their
+   power is already in `base`.
+
+   `idle = inverter.idle_w`.
 4. **Usable energy.** `batteryEnergy = capacity_wh × max(0, soc − reserve_pct)/100`.
 5. **Allocate profiles.** Set `allocated = 0`. `decisions` is a map from profile ID to
    `ProfileStep`.
@@ -144,6 +194,18 @@ func Run(in Input) model.Forecast
    - `(base + idle + allocated + w) − pv <= battery.max_discharge_w`
 
    `energyReached(p)` is `p.MaxEnergy != nil && st.EnergyTodayWh >= p.MaxEnergy.AmountWh`.
+
+   **Pass 0 (mandatory `load` built-ins).** For each profile in priority order whose built-in
+   is `Mandatory` with `Kind == load`:
+   - `w = PowerW(env)`
+   - `allocated += w`
+   - record `Running = w > 0`, `PowerW = w`, reason `mandatory`
+
+   Skip `fits`. Mandatory loads are never blocked; if they exceed the limits, the battery step
+   reports `UnmetW`.
+
+   **In passes 1 and 2**, a non-mandatory built-in profile uses `PowerW(env)` in place of
+   `p.PowerW`. Base-load and mandatory built-ins are already decided and are skipped.
 
    **Pass 1 (keep running non-flexible profiles).** For each profile `p` in priority order
    where `!p.Flexible && st.Running`:
@@ -246,6 +308,15 @@ Round SOC values in messages to whole percent. Sort events by `Time`, then `Type
 4. Group by **local** hour of `hour_start`.
    - If a local hour has ≥ 3 rows: `HourW[h]` = the mean and `Source[h] = "learned"`.
    - Otherwise: `HourW[h] = default_base_load_w` and `Source[h] = "default"`.
+
+**Base load from a built-in.** If the plant has an enabled `base_load` built-in profile, the
+engine uses that profile instead of this `Result`. In that case `GET .../base-load` returns
+`source[h] = "profile"` for every hour, with `hour_w` = the profile's power evaluated at each
+local hour (`baseload.SourceProfile`). Learning still runs, so switching the built-in off
+falls back to learned values immediately.
+
+**History.** Built-in profiles are never subtracted during base load learning. They have no
+on/off history, and a constant base load is exactly what learning measures.
 
 **Caching.** The runner caches one `Result` per plant and recomputes it when either:
 - it's older than 1 hour, or

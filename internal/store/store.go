@@ -1,17 +1,26 @@
-// Package store is the SQLite data access layer. See docs/spec/02-data.md.
+// Package store is the data access layer, built on GORM with a pure-Go
+// SQLite driver (github.com/glebarez/sqlite, no cgo). See docs/spec/02-data.md.
 //
-// Every method takes ctx first. Times are stored as Unix milliseconds; use
-// ms() and fromMS() to convert. sql.ErrNoRows is mapped to ErrNotFound.
+// Rules:
+//   - Every method takes ctx first and starts its query with s.db.WithContext(ctx).
+//   - Use the GORM query builder (Where/Order/Limit/Find/First/Create/Save/
+//     Updates/Delete, clause.OnConflict for upserts). Raw SQL (Raw/Exec) is
+//     allowed only where the spec says so (the hourly rollup).
+//   - Record types (records.go) never leave this package; convert to/from
+//     internal/model types.
+//   - Times are stored as Unix milliseconds; use ms() and fromMS().
+//   - gorm.ErrRecordNotFound is mapped to ErrNotFound (use notFound(err)).
 package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"time"
 
-	_ "modernc.org/sqlite" // registers the "sqlite" driver
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	"solarview/internal/model"
 )
@@ -22,9 +31,9 @@ var ErrNotFound = errors.New("not found")
 // errNotImplemented marks boilerplate methods that still need implementing.
 var errNotImplemented = errors.New("store: not implemented")
 
-// Store wraps the SQLite database.
+// Store wraps the GORM database handle.
 type Store struct {
-	db *sql.DB
+	db *gorm.DB
 }
 
 // Open opens (creating if needed) the database at path, sets pragmas and
@@ -33,37 +42,54 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	dsn := "file:" + path +
 		"?_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)" +
 		"&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
-	db, err := sql.Open("sqlite", dsn)
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
+		Logger:                 logger.Default.LogMode(logger.Silent),
+		SkipDefaultTransaction: true,
+		NowFunc:                func() time.Time { return time.Now().UTC() },
+	})
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
-	db.SetMaxOpenConns(1)
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("connecting to database: %w", err)
-	}
-	s := &Store{db: db}
-	if err := s.migrate(ctx); err != nil {
-		_ = db.Close()
+	sqlDB, err := db.DB()
+	if err != nil {
 		return nil, err
 	}
+	sqlDB.SetMaxOpenConns(1) // one writer avoids SQLITE_BUSY
+	if err := sqlDB.PingContext(ctx); err != nil {
+		_ = sqlDB.Close()
+		return nil, fmt.Errorf("connecting to database: %w", err)
+	}
+	s := &Store{db: db.WithContext(ctx)}
+	if err := s.migrate(); err != nil {
+		_ = sqlDB.Close()
+		return nil, err
+	}
+	s.db = db // don't keep Open's ctx on the long-lived handle
 	return s, nil
 }
 
 // Close closes the database.
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	sqlDB, err := s.db.DB()
+	if err != nil {
+		return err
+	}
+	return sqlDB.Close()
+}
 
-// DB exposes the underlying handle for tests and one-off queries.
-func (s *Store) DB() *sql.DB { return s.db }
+// DB exposes the GORM handle for tests and one-off queries.
+func (s *Store) DB() *gorm.DB { return s.db }
+
+// notFound maps gorm.ErrRecordNotFound to ErrNotFound.
+func notFound(err error) error {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrNotFound
+	}
+	return err
+}
 
 func ms(t time.Time) int64     { return t.UnixMilli() }
 func fromMS(v int64) time.Time { return time.UnixMilli(v).UTC() }
-func boolInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
-}
 
 // ---------------------------------------------------------------------------
 // Users and sessions (M2)
@@ -71,8 +97,8 @@ func boolInt(b bool) int {
 
 // HasUser reports whether setup has been completed.
 func (s *Store) HasUser(ctx context.Context) (bool, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&n)
+	var n int64
+	err := s.db.WithContext(ctx).Model(&userRecord{}).Count(&n).Error
 	return n > 0, err
 }
 
@@ -170,6 +196,7 @@ func (s *Store) PlantsReferencingInstance(ctx context.Context, instanceID string
 }
 
 // ListProfiles returns a plant's profiles sorted by priority descending.
+// Built-in profiles are included (LoadProfile.Builtin != "").
 func (s *Store) ListProfiles(ctx context.Context, plantID string) ([]model.LoadProfile, error) {
 	return nil, errNotImplemented
 }
@@ -219,7 +246,8 @@ func (s *Store) PlantSnapshots(ctx context.Context, plantID string, from, to tim
 }
 
 // RollupHour recomputes plant_hourly for the hour starting at hourStart.
-// SQL in docs/spec/04-ingestion.md § Hourly rollup.
+// Uses the raw SQL in docs/spec/04-ingestion.md § Hourly rollup via
+// s.db.WithContext(ctx).Exec(...) (the one place raw SQL is allowed).
 func (s *Store) RollupHour(ctx context.Context, plantID string, hourStart time.Time) error {
 	return errNotImplemented
 }
@@ -351,6 +379,6 @@ func (s *Store) UpdateDelivery(ctx context.Context, d model.AlertDelivery) error
 func (s *Store) ApplyRetention(ctx context.Context, now time.Time) error { return errNotImplemented }
 
 // keep helpers referenced until they are used by implementations.
-var _ = boolInt
+var _ = notFound
 var _ = fromMS
 var _ = ms

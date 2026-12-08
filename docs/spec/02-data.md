@@ -128,6 +128,22 @@ The API sorts horizon points by azimuth before saving.
 | `condition` | Empty, or compiles with `profile.CompileCondition` (see `06-forecast.md`). Max 2000 characters. |
 | `load_controller_instance_id` | Empty, or an existing instance of type `load_controller` |
 | `template` | Name of the template used to create the profile (informational only) |
+| `builtin` | Empty for a regular profile, or the name of a registered built-in profile (`builtin.Get` succeeds). Cannot be changed after creation. |
+| `builtin_config` | Required when `builtin` is set. Must validate against the built-in's `config_schema` and be accepted by its `New` func. Must be empty/null otherwise. |
+
+**Built-in profiles.** When `builtin` names a **mandatory** built-in, the API ignores the
+scheduling fields and saves them as zero values before validating:
+- `hours = []`
+- `power_w = 0`
+- `max_energy = null`
+- `flexible = false`
+- `min_state_of_charge_pct = 0`
+- `condition = ""`
+- `load_controller_instance_id = ""`
+
+`power_w > 0` is not required for built-in profiles; the built-in computes the power. A plant
+may have at most **one** enabled profile whose built-in has kind `base_load`. Otherwise return
+400 with `fields.builtin = "only one base load profile may be enabled"`.
 
 ## Plugin instance (`model.PluginInstance`)
 
@@ -166,20 +182,45 @@ See `internal/model/snapshot.go` and `internal/model/weather.go`.
 
 ## Database
 
-The schema is in `internal/store/migrations/0001_init.sql` and is authoritative. Rules:
+All database access goes through **GORM** (`gorm.io/gorm`) with the pure-Go
+`github.com/glebarez/sqlite` driver.
 
-- **Migrations** are files named `NNNN_description.sql`. Apply them in order, each in its
-  own transaction. Record applied versions in `schema_migrations`. Never edit an applied
-  migration; add a new one instead.
-- **One `*sql.DB`.** Set `SetMaxOpenConns(1)` for writes to avoid `SQLITE_BUSY`. Reads use
-  the same pool. This is simpler, and fast enough for this workload.
-- **Times** are `INTEGER` Unix milliseconds. Booleans are `INTEGER` 0/1. Nullable booleans
-  are `INTEGER NULL`.
-- **Config objects** (plant, profile, instance config) are stored as JSON in `config_json`.
-  Columns that need to be queried (name, priority, type) are duplicated into real columns.
+- **Schema.** The schema is defined by the GORM record structs in
+  `internal/store/records.go`, which are authoritative. There is one struct per table. Each
+  struct has a `TableName()` method, so names never depend on GORM's pluralization. Tags
+  declare primary keys, indexes, `CHECK` constraints and `ON DELETE CASCADE` foreign keys.
+- **Migrations** (`internal/store/migrations.go`):
+  1. On every start, `AutoMigrate(allRecords...)` creates missing tables, columns and
+     indexes. To add a column or table, change or add a record struct, and add new tables to
+     `allRecords`.
+  2. Then the explicit `migrations` list runs. Each entry has a version, a name and an `Up`
+     func. Each one runs once, in its own transaction, and is recorded in
+     `schema_migrations`. Add an entry for anything AutoMigrate can't do: renaming or
+     dropping columns, changing types, backfilling data. Append only; never edit a shipped
+     entry.
+- **Records stay inside the store.** Record types are unexported. Store methods accept and
+  return `internal/model` types and convert in between. Put conversion helpers
+  (`toModel` / `fromModel`) next to the methods that use them.
+- **Queries.** Start every query with `s.db.WithContext(ctx)`. Use the query builder:
+  `Where`, `Order`, `Limit`, `Find`, `First`, `Create`, `Save`, `Updates`, `Delete`. Use
+  `clause.OnConflict{...}` for upserts and `Transaction(func(tx *gorm.DB) error {...})` for
+  multi-statement changes.
+  - Raw SQL (`Exec`/`Raw`) is allowed **only** for the hourly rollup (`04-ingestion.md`).
+  - Map `gorm.ErrRecordNotFound` to `store.ErrNotFound` with `notFound(err)`.
+  - Prefer `Find` + length check over `First` when a missing row isn't an error, because
+    `First` returns an error when nothing matches.
+- **Zero values.** When updating with a struct, GORM's `Updates(struct)` skips zero values
+  (`false`, `0`, `""`). Use `Save` (full row) or `Updates(map[string]any{...})` when a
+  field may be set to its zero value.
+- **Connections.** `SetMaxOpenConns(1)` on the underlying `*sql.DB` to avoid `SQLITE_BUSY`.
+  `SkipDefaultTransaction: true` and a silent logger are set in `Open`.
+- **Times** are `int64` Unix milliseconds (`ms()` / `fromMS()` helpers). Booleans are `bool`
+  and nullable values are pointers.
+- **Config objects** (plant, profile, instance config) are stored as JSON text in
+  `ConfigJSON`. Columns that need to be queried (name, priority, type, builtin) are
+  duplicated into real columns.
 - **Store API.** All store methods are on `*store.Store` and are listed in
-  `internal/store/store.go`. Each method takes `ctx` first. Use `sql.ErrNoRows` mapped to
-  `store.ErrNotFound`.
+  `internal/store/store.go`. Each method takes `ctx` first.
 
 ### Table summary
 
@@ -215,5 +256,9 @@ The schema is in `internal/store/migrations/0001_init.sql` and is authoritative.
 | `alerts` with `state = 'resolved'` and their deliveries | 90 days by `resolved_at` |
 | `sessions` | Delete when expired |
 
-Delete in batches of 10,000 rows (`DELETE ... WHERE rowid IN (SELECT rowid ... LIMIT 10000)`)
-until no rows are affected.
+Delete in batches of 10,000 rows until `RowsAffected == 0`. With GORM:
+
+```go
+sub := s.db.Model(&plantSnapshotRecord{}).Select("rowid").Where("ts < ?", cutoff).Limit(10000)
+res := s.db.WithContext(ctx).Where("rowid IN (?)", sub).Delete(&plantSnapshotRecord{})
+```

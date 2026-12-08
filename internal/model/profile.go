@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // LoadProfile describes when a load may run and how much power it draws.
 // See docs/spec/02-data.md § Load profile and docs/spec/06-forecast.md.
@@ -18,8 +21,14 @@ type LoadProfile struct {
 	Condition                string       `json:"condition"`
 	LoadControllerInstanceID string       `json:"load_controller_instance_id"`
 	Template                 string       `json:"template"`
-	CreatedAt                time.Time    `json:"created_at"`
-	UpdatedAt                time.Time    `json:"updated_at"`
+	// Builtin is the name of a built-in profile (internal/profile/builtin),
+	// or "" for a regular profile. When set, BuiltinConfig is validated
+	// against the built-in's config_schema and the built-in computes the
+	// power each step (PowerW is ignored). See docs/spec/06-forecast.md.
+	Builtin       string          `json:"builtin"`
+	BuiltinConfig json.RawMessage `json:"builtin_config"`
+	CreatedAt     time.Time       `json:"created_at"`
+	UpdatedAt     time.Time       `json:"updated_at"`
 }
 
 // TimeWindow is a local-time window "HH:MM"–"HH:MM". End may be "24:00".

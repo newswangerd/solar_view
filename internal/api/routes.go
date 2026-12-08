@@ -47,6 +47,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/load-profiles/{id}", notImplemented)
 	mux.HandleFunc("POST /api/load-profiles/{id}/resume", notImplemented)
 	mux.HandleFunc("POST /api/load-profiles/validate-condition", notImplemented)
+	mux.HandleFunc("GET /api/builtin-profiles", notImplemented)
 	mux.HandleFunc("GET /api/load-profile-templates", notImplemented)
 	mux.HandleFunc("POST /api/load-profile-templates/{name}/instantiate", notImplemented)
 

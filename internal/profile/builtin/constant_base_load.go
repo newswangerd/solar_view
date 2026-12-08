@@ -30,17 +30,12 @@ type constantBaseLoad struct {
 	powerW float64
 }
 
-func newConstantBaseLoad(config json.RawMessage) (Instance, error) {
-	var c struct {
-		PowerW *float64 `json:"power_w"`
+func newConstantBaseLoad(config map[string]any) (Instance, error) {
+	w, ok := config["power_w"].(float64)
+	if !ok || w < 0 {
+		return nil, fmt.Errorf("power_w must be a number >= 0")
 	}
-	if err := json.Unmarshal(config, &c); err != nil {
-		return nil, fmt.Errorf("invalid config: %w", err)
-	}
-	if c.PowerW == nil || *c.PowerW < 0 {
-		return nil, fmt.Errorf("power_w must be >= 0")
-	}
-	return constantBaseLoad{powerW: *c.PowerW}, nil
+	return constantBaseLoad{powerW: w}, nil
 }
 
 func (c constantBaseLoad) PowerW(profile.Env) float64 { return c.powerW }

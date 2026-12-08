@@ -40,21 +40,22 @@ type ForecastStep struct {
 
 // Profile decision reasons.
 const (
-	ReasonMandatory      = "mandatory" // mandatory built-in profile, always runs
-	ReasonRunning        = "running"
-	ReasonKeptRunning    = "kept_running"
-	ReasonOutsideHours   = "outside_hours"
-	ReasonEnergyLimit    = "energy_limit"
-	ReasonConditionFalse = "condition_false"
-	ReasonConditionError = "condition_error"
-	ReasonBelowMinSOC    = "below_min_soc"
-	ReasonBlocked        = "blocked"
+	ReasonMandatory     = "mandatory" // mandatory built-in profile, always runs
+	ReasonRunning       = "running"
+	ReasonKeptRunning   = "kept_running"
+	ReasonOutsideHours  = "outside_hours"
+	ReasonEnergyLimit   = "energy_limit"
+	ReasonNoDemand      = "no_demand"        // power expression returned 0
+	ReasonExpressionErr = "expression_error" // power expression failed at runtime
+	ReasonBelowMinSOC   = "below_min_soc"
+	ReasonBlocked       = "blocked"
 )
 
 // ProfileStep is one profile's decision for one step.
 type ProfileStep struct {
 	Running       bool    `json:"running"`
-	PowerW        float64 `json:"power_w"`
+	PowerW        float64 `json:"power_w"`  // average W drawn this step (0 if not running)
+	DemandW       float64 `json:"demand_w"` // would-be W when refused (blocked / below_min_soc)
 	EnergyTodayWh float64 `json:"energy_today_wh"`
 	Reason        string  `json:"reason"`
 }

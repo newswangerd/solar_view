@@ -16,7 +16,7 @@
     "flexible": true,
     "hours": [{ "start": "10:00", "end": "16:00" }],
     "min_state_of_charge_pct": 70,
-    "condition": ""
+    "power_expression": "cfg.element_power_w"
   },
-  "bindings": { "power_w": "element_power_w", "max_energy.amount_wh": "daily_energy_wh" }
+  "bindings": { "max_energy.amount_wh": "daily_energy_wh" }
 }

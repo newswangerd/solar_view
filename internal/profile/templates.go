@@ -43,8 +43,15 @@ func Templates() ([]Template, error) {
 }
 
 // Instantiate validates config against the template schema and returns a
-// draft profile with bindings applied. Supported binding targets:
-// "power_w", "max_energy.amount_wh", "min_state_of_charge_pct".
+// draft profile. The power expression is copied UNCHANGED — it reads its
+// values from `cfg` at evaluation time; never substitute into it.
+//  1. fill schema defaults into config, validate against config_schema;
+//  2. copy profile; set Config = config and ConfigSchema = t.ConfigSchema;
+//  3. CheckPower(PowerExpression, Config, PreviewSamples(50)) must succeed;
+//  4. apply bindings. Supported targets: "max_energy.amount_wh" (also sets
+//     period "day"), "min_state_of_charge_pct".
+//
+// See docs/spec/06-forecast.md § Templates.
 func Instantiate(t Template, config map[string]any) (model.LoadProfile, error) {
 	// TODO(M7)
 	return model.LoadProfile{}, fmt.Errorf("profile: Instantiate not implemented")

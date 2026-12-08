@@ -125,22 +125,23 @@
 | `DELETE /api/load-profiles/{id}` | – | 204 (switches the controller off first, see `07`) |
 | `PUT /api/power-plants/{id}/load-profiles/order` | `{"ids":[...]}`, highest priority first, must contain exactly all profile IDs | `[LoadProfile]` |
 | `POST /api/load-profiles/{id}/resume` | – | 204 |
-| `POST /api/load-profiles/validate-condition` | `{"condition"}` | `{"ok":bool,"error":string}` |
+| `POST /api/load-profiles/validate-power-expression` | `{"power_expression", "config": object (optional, default {}), "power_plant_id": optional}` | `{"ok":bool,"error":string,"preview":[{"label":"Cold (−5 °C)","power_w":3000}, …]}`. Runs `profile.CheckPower(power_expression, config, PreviewSamples(soc))`, so a missing `cfg.*` key is reported as an error. `preview` is present only when `ok`; see `06-forecast.md` § Power expressions. |
 | `GET /api/builtin-profiles` | – | `[{name,title,description,kind,mandatory,config_schema}]` from `builtin.List()` |
 | `GET /api/load-profile-templates` | – | `[{name,title,description,config_schema}]` |
 | `POST /api/load-profile-templates/{name}/instantiate` | `{"config":{...}}` | `LoadProfile` draft (not saved) |
 
 **Creating a built-in profile.** Use the normal create endpoint with `builtin` and
-`builtin_config` set:
+`config` set:
 
 ```json
-{ "name": "Base load", "enabled": true, "builtin": "constant-base-load", "builtin_config": { "power_w": 300 } }
+{ "name": "Base load", "enabled": true, "builtin": "constant-base-load", "config": { "power_w": 300 } }
 ```
 
 **Validation and storage** (`02-data.md`):
 1. The built-in must exist.
-2. `builtin_config` must validate against its schema; errors go under
-   `fields["builtin_config/<pointer>"]`.
+2. `config` must validate against its schema; errors go under
+   `fields["config/<pointer>"]`. The server sets the profile's `config_schema` to the
+   built-in's.
 3. Mandatory built-ins have their scheduling fields cleared.
 4. At most one enabled `base_load` built-in per plant.
 5. `PUT` must not change `builtin`. If it does, return 400 `fields.builtin = "cannot be changed"`.

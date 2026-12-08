@@ -1,0 +1,23 @@
+{
+  "name": "space-heater",
+  "title": "Space heater",
+  "description": "Electric heating whose run time grows as it gets colder outside.",
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "heater_power_w": { "type": "number", "title": "Heater power (W)", "default": 2000, "exclusiveMinimum": 0 },
+      "off_above_c": { "type": "number", "title": "Off above (°C)", "default": 15 },
+      "full_on_below_c": { "type": "number", "title": "Runs continuously below (°C)", "default": 0 }
+    },
+    "required": ["heater_power_w", "off_above_c", "full_on_below_c"]
+  },
+  "profile": {
+    "name": "Space heater",
+    "enabled": true,
+    "flexible": true,
+    "hours": [],
+    "min_state_of_charge_pct": 30,
+    "power_expression": "data.weather.temperature >= cfg.off_above_c ? 0 : data.weather.temperature <= cfg.full_on_below_c ? cfg.heater_power_w : duty(cfg.heater_power_w, data.step_minutes * (cfg.off_above_c - data.weather.temperature) / (cfg.off_above_c - cfg.full_on_below_c))"
+  },
+  "bindings": {}
+}

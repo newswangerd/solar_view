@@ -67,7 +67,7 @@ solar_view/
 │   ├── plugin/                   plugin loader, registry, watcher, runtime, host API, installer
 │   ├── ingest/                   polling scheduler, snapshot aggregation, hourly rollups, retention
 │   ├── solar/                    solar position, irradiance, PV power model, snow (pure)
-│   ├── profile/                  load profile rules, hours windows, expr conditions, templates (pure)
+│   ├── profile/                  load profile rules, hours windows, expr power expressions, templates (pure)
 │   │   └── builtin/              built-in profiles written in Go (one file per built-in)
 │   ├── forecast/                 forecast engine (pure) + runner (loads data, saves results)
 │   ├── baseload/                 base load learning
@@ -137,7 +137,7 @@ that aren't built yet return 501 `not_implemented`.
 - Password hashing and token helpers in `auth`
 - `tz.Lookup`
 - `plugin.ValidateManifest`, `CompileSchema`, `CompareVersions`
-- `profile.CompileCondition`/`Eval` + the `Env` type
+- `profile.CompilePower`/`Eval`/`CheckPower`, `NewEnv` (`cfg` + `data`), the `duty()` helper and preview samples (with tests)
 - Template loading
 - `forecast.WeatherAt`
 - Runner trigger/coalescing loop
@@ -159,7 +159,7 @@ Use exactly these modules. Don't add others without a `// DECISION:` comment.
 | Module | Purpose |
 |---|---|
 | `github.com/dop251/goja` | JavaScript runtime for plugins |
-| `github.com/expr-lang/expr` | Load profile condition expressions |
+| `github.com/expr-lang/expr` | Load profile power expressions |
 | `github.com/fsnotify/fsnotify` | Watching the plugin directory |
 | `gorm.io/gorm` | ORM for all database access |
 | `github.com/glebarez/sqlite` | Pure-Go SQLite driver for GORM, built on `modernc.org/sqlite`. No cgo, so the binary stays static. **Do not** use `gorm.io/driver/sqlite`: it needs cgo. |

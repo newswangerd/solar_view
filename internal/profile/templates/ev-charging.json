@@ -1,14 +1,15 @@
 {
   "name": "ev-charging",
   "title": "EV charging",
-  "description": "Charge an electric vehicle from surplus solar.",
+  "description": "Charge an electric vehicle from surplus solar, up to the charger's power.",
   "config_schema": {
     "type": "object",
     "properties": {
       "charger_power_w": { "type": "number", "title": "Charger power (W)", "default": 3500, "exclusiveMinimum": 0 },
+      "min_surplus_w": { "type": "number", "title": "Start when surplus is above (W)", "default": 1000, "minimum": 0 },
       "daily_energy_wh": { "type": "number", "title": "Energy needed per day (Wh)", "default": 15000, "exclusiveMinimum": 0 }
     },
-    "required": ["charger_power_w", "daily_energy_wh"]
+    "required": ["charger_power_w", "min_surplus_w", "daily_energy_wh"]
   },
   "profile": {
     "name": "EV charging",
@@ -16,7 +17,7 @@
     "flexible": true,
     "hours": [{ "start": "09:00", "end": "17:00" }],
     "min_state_of_charge_pct": 60,
-    "condition": "surplus_power > 0"
+    "power_expression": "data.surplus_power > cfg.min_surplus_w ? min(data.surplus_power, cfg.charger_power_w) : 0"
   },
-  "bindings": { "power_w": "charger_power_w", "max_energy.amount_wh": "daily_energy_wh" }
+  "bindings": { "max_energy.amount_wh": "daily_energy_wh" }
 }

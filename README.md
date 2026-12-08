@@ -298,16 +298,14 @@ At each step, profiles are allocated power in two passes:
    - The profile's allowed hours end.
    - `energy_today` reaches the profile's `max_energy`.
    - `state_of_charge` drops below the profile's `min_state_of_charge`.
-
-   The profile's `condition` expression is checked only when the profile starts, not while it
-   is running.
+   - Its power expression returns 0 (the load has finished).
 2. **All other profiles**, from highest to lowest priority. A profile runs if all of the
    following are true:
    - The step falls within the profile's allowed hours (local time).
-   - The profile's condition expression evaluates to `true`.
+   - Its power expression returns more than 0 for this step (the load has demand).
    - `state_of_charge` is at or above the profile's `min_state_of_charge`.
    - `energy_today` is below the profile's `max_energy` (if set).
-   - Adding the profile's power would not exceed the inverter's `max_output_power` or the
+   - Adding the power from its expression would not exceed the inverter's `max_output_power` or the
      battery's `max_discharge_power`, after accounting for PV and the profiles already
      running.
 
@@ -473,13 +471,13 @@ Each load profile defines:
 |---|---|
 | `name` | Display name. |
 | `hours` | Local time windows when the load may run (e.g. 10:00–16:00). |
-| `power` | Power the load draws while running, in W. |
+| `power_expression` | An expr expression estimating the average power (W) the load draws over each time window. A constant such as `3500` is fine (see [Expressions](#expressions)). |
 | `max_energy` | Optional upper bound on energy delivered per period, in Wh. The period is currently always one day, resetting at local midnight. |
 | `flexible` | `true` if the load can be paused and resumed between time steps without harm (e.g. charging a car). Non-flexible loads (e.g. a washing machine cycle) are not interrupted by higher priority loads once started (see [Scheduling](#scheduling)). |
 | `priority` | Higher priority loads win when there is not enough power for all loads. |
 | `min_state_of_charge` | The load will not run if the state of charge is below this value. |
-| `condition` | Optional expr expression that must evaluate to `true` for the load to run. |
 | `load_controller` | Optional load controller plugin instance used to switch the real load. |
+| `config` | Optional values the power expression reads as `cfg` (e.g. heater wattage), described by a JSON Schema so the UI can render a form. |
 
 `max_energy` is always measured per day for now. The configuration should be stored so that a
 period can be added later without migrating existing profiles, for example
@@ -488,16 +486,34 @@ Custom time windows (e.g. per allowed-hours window or per week) may be added lat
 
 ### Expressions
 
-Load profile conditions are evaluated with [expr](https://github.com/expr-lang/expr). The
-standard settings above (hours, minimum state of charge, maximum energy) are checked by the
-forecast engine in Go, so it can report *why* a profile did not run. The optional `condition`
-is an expr expression that must also be true. Custom behaviour is written as a condition.
+Each profile's power is an [expr](https://github.com/expr-lang/expr) expression. It's
+evaluated for every forecast time window, and returns an estimate of the **average power in
+W** the load would use over that window. Returning `0` means the load has no demand in that
+window.
 
-Expressions are evaluated against the Simulation State, for example:
+Expressions are never templated. Values reach them through two variables:
+
+- `cfg`: the profile's configuration (e.g. `cfg.heater_power_w`).
+- `data`: the Simulation State for the time window (e.g. `data.weather.temperature`,
+  `data.surplus_power`, `data.state_of_charge`).
+
+The helper `duty(power_w, minutes)` turns "draws X W for N minutes of this window" into
+average power. For example, a heater that runs 2 kW for 30 minutes when it's 10 °C, and 3 kW
+continuously when it's colder, with `cfg = { "off_above_c": 15, "heater_power_w": 2000,
+"cold_power_w": 3000 }`:
 
 ```
-weather.temperature < 5 && surplus_power > 1500 && state_of_charge > 60
+data.weather.temperature >= cfg.off_above_c ? 0
+  : data.weather.temperature >= 10 ? duty(cfg.heater_power_w, 30)
+  : duty(cfg.cold_power_w, 60)
 ```
+
+Templates ship an expression plus a config schema; creating a profile from a template only
+fills in `cfg`, so tuning a profile means editing its config, not its expression.
+
+The scheduling rules (hours, minimum state of charge, maximum energy, priority, inverter and
+battery limits) are checked by the forecast engine. They decide **whether** the load may draw
+that power; the expression decides **how much**.
 
 Expr is used rather than JavaScript because load profiles are evaluated thousands of times per
 forecast and must be fast and safe: expr cannot make network calls and is not Turing complete,

@@ -8,18 +8,18 @@ import (
 )
 
 func TestConstantBaseLoad(t *testing.T) {
-	inst, def, err := Instantiate("constant-base-load", json.RawMessage(`{"power_w": 250}`))
+	inst, def, err := Instantiate("constant-base-load", map[string]any{"power_w": 250.0})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if def.Kind != KindBaseLoad || !def.Mandatory {
 		t.Fatalf("definition = %+v", def)
 	}
-	if got := inst.PowerW(profile.Env{Hour: 3}); got != 250 {
+	if got := inst.PowerW(profile.NewEnv(nil, profile.Data{Hour: 3})); got != 250 {
 		t.Fatalf("PowerW = %v, want 250", got)
 	}
 
-	if _, _, err := Instantiate("constant-base-load", json.RawMessage(`{"power_w": -1}`)); err == nil {
+	if _, _, err := Instantiate("constant-base-load", map[string]any{"power_w": -1.0}); err == nil {
 		t.Fatal("expected error for negative power")
 	}
 	if _, _, err := Instantiate("nope", nil); err == nil {

@@ -55,20 +55,29 @@ a database use `store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))`.
   - `22:00–06:00` at 23:00 → true, 05:59 → true, 06:00 → false, 12:00 → false.
   - Empty list → true.
   - `"00:00"–"24:00"` → always true.
-- **Conditions:**
-  - `""` → true.
-  - `"surplus_power > 100"` with surplus 200 → true.
-  - `"weather.temperature < 0"` compiles.
-  - `"foo > 1"` → compile error (unknown variable).
-  - `"pv_power"` → compile error (not bool).
-- **Templates:** each template instantiates with its defaults and passes
-  `LoadProfile.Validate()`.
+- **Power expressions** (`expr_test.go`, exists in the boilerplate):
+  - Constants: int and float.
+  - `duty()`: within the step, longer than the step, and with a 15-minute step.
+  - The heater example at 20 °C / 10 °C / 0 °C → 0 / 1000 / 3000 W in a 60-minute step.
+  - Negative results clamp to 0.
+  - Expressions that read `cfg.*` values and `data.*` fields (e.g. `data.surplus_power`).
+  - Compile errors for empty, unknown variables (including bare `surplus_power` without
+    `data.`), booleans and strings.
+  - `CheckPower` errors for a missing `cfg` key and a non-numeric `cfg` value.
+- **Templates:**
+  - Every template's expression runs via `CheckPower` with its schema defaults as `cfg`
+    (exists in the boilerplate).
+  - The space heater gives 2000 / 667 / 0 W at −5 / 10 / 25 °C with defaults (exists).
+  - Once `Instantiate` exists: each template instantiates with its defaults and passes
+    `LoadProfile.Validate()`; the draft's `power_expression` is byte-for-byte identical to
+    the template's; `config` holds the filled values and `config_schema` the template's.
 
 ## forecast engine (M7)
 
 Build scenarios with synthetic weather, so the engine doesn't depend on solar math details.
 Use `poa_irradiance` per array to control PV exactly: 1 array, 1000 W, losses 0, temperature
 chosen so `tCell = 25`, so PV W = POA. Use `step_minutes = 60` and `horizon_hours = 24`.
+"A 2000 W profile" means `power_expression: "2000"`.
 
 | Scenario | Setup | Assert |
 |---|---|---|
@@ -81,8 +90,13 @@ chosen so `tCell = 25`, so PV W = POA. Use `step_minutes = 60` and `horizon_hour
 | Flexible pre-empted | same, but B flexible | A running, B `blocked` |
 | Min SOC | profile min 60, soc 50 | `below_min_soc`, one `soc_below_minimum` event per local day |
 | Energy limit | 1000 W profile, max 2000 Wh/day, always eligible | runs 2 steps, then `energy_limit`; resets after local midnight |
+| Energy clip | 1000 W profile, max 1500 Wh/day | step 0 `PowerW` 1000, step 1 `PowerW` 500, step 2 `energy_limit` |
 | Hours window | 10:00–12:00 local, plant TZ America/Denver | runs only at local 10:00 and 11:00 |
-| Condition false | `"surplus_power > 99999"` | `condition_false` |
+| Weather-driven power | heater expression and `cfg` from `06-forecast.md`; weather temperature 20 °C for steps 0–1, 10 °C for 2–3, 0 °C after | `no_demand` (PowerW 0) for steps 0–1, `running` with PowerW 1000 for 2–3, 3000 after; `ProfileLoadW` matches |
+| No demand beats SOC | profile `"0"`, min SOC 60, soc 50 | reason `no_demand`; **no** `soc_below_minimum` event |
+| Surplus-following | EV expression `data.surplus_power > 1000 ? min(data.surplus_power, cfg.charger_power_w) : 0` with `cfg.charger_power_w = 3500`, PV 2500, base 500 | `PowerW` 2000 |
+| Non-flexible finishes | non-flexible running, expression returns 0 | reason `no_demand`, not running next step |
+| Expression error | `cfg.missing_key` with an empty config, or another expression that fails at runtime | reason `expression_error`, PowerW 0, the run continues |
 | Weather missing | weather only for the first 5 hours | 5 steps, `TruncatedReason = "weather_missing"` |
 | DST | America/Denver, t0 = 2026-11-01 06:00 UTC, 24 h | local hours in the steps go 00, 01, 01, 02, … (repeated hour), and windows are evaluated in local time |
 | Curtailment event | PV 5000, base 0, soc 100 | one `curtailment` event per local day |

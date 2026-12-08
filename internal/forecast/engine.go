@@ -18,6 +18,7 @@ type ProfileInit struct {
 	Running       bool
 	RunningSince  *time.Time
 	EnergyTodayWh float64
+	LastPowerW    float64 // average W in the step before t0 (exposed as profile.power)
 }
 
 // BuiltinProfile is a configured built-in profile plus its definition flags.
@@ -31,7 +32,7 @@ type BuiltinProfile struct {
 type Input struct {
 	Plant           model.PowerPlant
 	Profiles        []model.LoadProfile           // enabled only, priority descending
-	Conditions      map[string]*profile.Condition // by profile ID
+	Powers          map[string]*profile.PowerExpr // by profile ID, regular (non-built-in) profiles
 	Builtins        map[string]BuiltinProfile     // by profile ID, only for built-in profiles
 	Start           time.Time                     // t0, already truncated to the step
 	StartSOC        float64

@@ -70,12 +70,12 @@ func (r *Runner) Trigger(plantID string) {
 	}
 }
 
-// InvalidatePlant drops cached data (base load, compiled conditions) for a plant.
+// InvalidatePlant drops cached data (base load, compiled power expressions) for a plant.
 func (r *Runner) InvalidatePlant(plantID string) {
 	if r.BaseLoad != nil {
 		r.BaseLoad.Invalidate(plantID)
 	}
-	// TODO(M7): also drop cached compiled conditions for the plant.
+	// TODO(M7): also drop cached compiled power expressions for the plant.
 }
 
 // Start runs the worker until ctx is cancelled.

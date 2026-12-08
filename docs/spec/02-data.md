@@ -105,14 +105,16 @@ The API sorts horizon points by azimuth before saving.
   "name": "EV charging",
   "enabled": true,
   "hours": [{ "start": "10:00", "end": "16:00" }],
-  "power_w": 3500,
+  "power_expression": "data.surplus_power > cfg.min_surplus_w ? min(data.surplus_power, cfg.charger_power_w) : 0",
+  "config": { "charger_power_w": 3500, "min_surplus_w": 1000, "daily_energy_wh": 20000 },
+  "config_schema": { "type": "object", "properties": { "...": {} } },
   "max_energy": { "amount_wh": 20000, "period": "day" },
   "flexible": true,
   "priority": 3,
   "min_state_of_charge_pct": 60,
-  "condition": "surplus_power > 2000",
   "load_controller_instance_id": "",
   "template": "",
+  "builtin": "",
   "created_at": "...", "updated_at": "..."
 }
 ```
@@ -121,27 +123,29 @@ The API sorts horizon points by azimuth before saving.
 |---|---|
 | `name` | 1–100 characters, unique per plant (case-insensitive) |
 | `hours` | 0–8 windows. Empty means "any time". `start`/`end` match `^([01]\d|2[0-3]):[0-5]\d$`, or `end` may be `"24:00"`. `start != end`. `end < start` means the window crosses midnight. |
-| `power_w` | > 0 and ≤ 1,000,000 |
+| `power_expression` | Required for regular profiles. Stored and compiled exactly as written (never templated). It must compile with `profile.CompilePower` (a numeric expr expression, max 2000 characters) and `profile.CheckPower(power_expression, config, PreviewSamples(50))` must succeed, which catches missing or non-numeric `cfg.*` keys. It returns the average W over each step window and reads values only from `cfg` and `data` (see `06-forecast.md` § Power expressions). A constant such as `"3500"` is valid. |
+| `config` | JSON object exposed to the expression as `cfg` (and passed to a built-in's `New`). `null` is stored as `{}`. When `config_schema` is set, `config` must validate against it (after filling schema defaults). Secret fields are not allowed here. |
+| `config_schema` | `null`, or a JSON Schema with `"type": "object"` that compiles. Set from the template on instantiation, or from the built-in's schema for built-in profiles (the client value is ignored then). Editable for hand-written profiles. |
 | `max_energy` | `null`, or `amount_wh` > 0 and `period == "day"` (the only period supported now) |
 | `priority` | Server-assigned. A larger number means higher priority. Unique per plant. New profiles get `max(priority)+1` (highest). |
 | `min_state_of_charge_pct` | 0 … 100 |
-| `condition` | Empty, or compiles with `profile.CompileCondition` (see `06-forecast.md`). Max 2000 characters. |
 | `load_controller_instance_id` | Empty, or an existing instance of type `load_controller` |
 | `template` | Name of the template used to create the profile (informational only) |
 | `builtin` | Empty for a regular profile, or the name of a registered built-in profile (`builtin.Get` succeeds). Cannot be changed after creation. |
-| `builtin_config` | Required when `builtin` is set. Must validate against the built-in's `config_schema` and be accepted by its `New` func. Must be empty/null otherwise. |
 
-**Built-in profiles.** When `builtin` names a **mandatory** built-in, the API ignores the
-scheduling fields and saves them as zero values before validating:
+When `builtin` is set, `config` must validate against the built-in's `config_schema` and be
+accepted by its `New` func; errors go under `fields["config/<pointer>"]`.
+
+**Built-in profiles.** For every built-in profile, `power_expression` is ignored and saved as
+`""`, because the built-in computes the power. When `builtin` names a **mandatory** built-in,
+the API also ignores the scheduling fields and saves them as zero values before validating:
 - `hours = []`
-- `power_w = 0`
 - `max_energy = null`
 - `flexible = false`
 - `min_state_of_charge_pct = 0`
-- `condition = ""`
 - `load_controller_instance_id = ""`
 
-`power_w > 0` is not required for built-in profiles; the built-in computes the power. A plant
+A plant
 may have at most **one** enabled profile whose built-in has kind `base_load`. Otherwise return
 400 with `fields.builtin = "only one base load profile may be enabled"`.
 

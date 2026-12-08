@@ -40,12 +40,12 @@ type Definition struct {
 	Title        string          `json:"title"`
 	Description  string          `json:"description"`
 	Kind         Kind            `json:"kind"`
-	Mandatory    bool            `json:"mandatory"` // always runs; hours, SOC, condition, limits ignored
+	Mandatory    bool            `json:"mandatory"` // always runs; hours, SOC, energy and power limits ignored
 	ConfigSchema json.RawMessage `json:"config_schema"`
 
-	// New validates config (already validated against ConfigSchema by the
-	// caller) and returns an Instance.
-	New func(config json.RawMessage) (Instance, error) `json:"-"`
+	// New parses config (LoadProfile.Config, already validated against
+	// ConfigSchema by the caller) and returns an Instance.
+	New func(config map[string]any) (Instance, error) `json:"-"`
 }
 
 var (
@@ -87,7 +87,7 @@ func List() []Definition {
 }
 
 // Instantiate looks up name and builds an Instance from config.
-func Instantiate(name string, config json.RawMessage) (Instance, Definition, error) {
+func Instantiate(name string, config map[string]any) (Instance, Definition, error) {
 	d, ok := Get(name)
 	if !ok {
 		return nil, Definition{}, fmt.Errorf("unknown built-in profile %q", name)

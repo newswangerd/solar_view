@@ -205,6 +205,11 @@ func (s *Server) updateInstance(w http.ResponseWriter, r *http.Request) {
 		s.writeInternal(w, r, err)
 		return
 	}
+	if s.Host != nil && s.Host.Runtime != nil {
+		// Credentials or other config may have changed; do not reuse a cached
+		// token or other plugin state for this instance.
+		s.Host.Runtime.ClearCache([]string{existing.ID})
+	}
 	if s.Host != nil {
 		if err := plugin.Reconcile(r.Context(), s.Host, existing.PluginName); err != nil {
 			s.Log.Error("reconciling plugin instances", "plugin", existing.PluginName, "err", err)

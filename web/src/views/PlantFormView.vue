@@ -14,6 +14,7 @@ const weatherInstances = ref<PluginInstance[]>([]);
 const fields = ref<Record<string, string>>({});
 const message = ref("");
 const busy = ref(false);
+const deleting = ref(false);
 const loading = ref(true);
 const detecting = ref(false);
 
@@ -167,6 +168,28 @@ async function save() {
 function cancel() {
   if (editing.value) router.push(`/plants/${id.value}`);
   else router.push("/");
+}
+
+async function deletePlant() {
+  if (!editing.value) return;
+  const name = plant.name.trim() || "this power plant";
+  if (
+    !confirm(
+      `Delete "${name}"? This also deletes its load profiles, snapshots, weather data, forecasts and alerts. This cannot be undone.`,
+    )
+  ) {
+    return;
+  }
+  deleting.value = true;
+  message.value = "";
+  try {
+    await api.del(`/api/power-plants/${id.value}`);
+    await router.push("/");
+  } catch (err) {
+    message.value = err instanceof ApiError ? err.message : String(err);
+  } finally {
+    deleting.value = false;
+  }
 }
 </script>
 
@@ -396,9 +419,22 @@ function cancel() {
       </div>
     </section>
 
-    <div class="row">
-      <button class="primary" type="submit" :disabled="busy">Save power plant</button>
-      <button type="button" class="ghost" @click="cancel">Cancel</button>
+    <div class="row between">
+      <div class="row">
+        <button class="primary" type="submit" :disabled="busy || deleting">
+          {{ busy ? "Saving…" : "Save power plant" }}
+        </button>
+        <button type="button" class="ghost" @click="cancel">Cancel</button>
+      </div>
+      <button
+        v-if="editing"
+        type="button"
+        class="danger"
+        :disabled="busy || deleting"
+        @click="deletePlant"
+      >
+        {{ deleting ? "Deleting…" : "Delete power plant" }}
+      </button>
     </div>
   </form>
 </template>

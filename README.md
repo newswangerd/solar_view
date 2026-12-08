@@ -16,6 +16,12 @@ the state of each profile, and alert plugins notify the user of important events
 Solar View is self-hosted and single-user: one installation serves one user, who may manage
 several power plants.
 
+# DISCLAIMER
+
+While I do intend to productionize this project in the future (since this is something that
+I actually will use for my personal offgrid solar system), this repo is currently an excercise
+in learning agentic engineering, so don't expect it to be stable in the short term.
+
 ## Terminology
 
 | Term | Meaning |

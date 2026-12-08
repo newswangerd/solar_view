@@ -22,7 +22,7 @@ the state of each profile, and alert plugins notify the user of important events
 Solar View is self-hosted and single-user: one installation serves one user, who may manage
 several power plants.
 
-![]("docs/screenshots/weekly_forecast.png")
+![](docs/screenshots/weekly_forecast.png)
 
 ## Terminology
 

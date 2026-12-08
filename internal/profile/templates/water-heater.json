@@ -1,0 +1,22 @@
+{
+  "name": "water-heater",
+  "title": "Water heater",
+  "description": "Heat water during the sunniest hours.",
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "element_power_w": { "type": "number", "title": "Element power (W)", "default": 2000, "exclusiveMinimum": 0 },
+      "daily_energy_wh": { "type": "number", "title": "Energy per day (Wh)", "default": 4000, "exclusiveMinimum": 0 }
+    },
+    "required": ["element_power_w", "daily_energy_wh"]
+  },
+  "profile": {
+    "name": "Water heater",
+    "enabled": true,
+    "flexible": true,
+    "hours": [{ "start": "10:00", "end": "16:00" }],
+    "min_state_of_charge_pct": 70,
+    "condition": ""
+  },
+  "bindings": { "power_w": "element_power_w", "max_energy.amount_wh": "daily_energy_wh" }
+}

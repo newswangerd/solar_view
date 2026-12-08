@@ -248,7 +248,12 @@ reported as an event because it represents energy that a load could have used.
 Base load is the power drawn by loads that are always on and are not modeled as load profiles
 (refrigerators, routers, pumps). It is learned from history:
 
-`base_load = load_power − power of load profiles that were running − inverter idle_power`
+`base_load = load_power − power of load profiles that were running`
+
+Inverter idle power is not subtracted: inverters report `load_power` without their own
+consumption, and the forecast engine adds `idle_power` separately. Only profiles with a load
+controller are subtracted, because their on/off history is known. Loads from profiles without
+a controller end up in the learned base load.
 
 The learned value is averaged by hour of day over a trailing window (default 14 days). Until
 enough history exists, a user-configured constant base load is used.
@@ -483,10 +488,10 @@ Custom time windows (e.g. per allowed-hours window or per week) may be added lat
 
 ### Expressions
 
-Load profiles are evaluated with [expr](https://github.com/expr-lang/expr). The standard
-settings above (hours, minimum state of charge, maximum energy) are compiled into an expr
-expression combined with the optional `condition`. Custom load profiles can provide their own
-expression.
+Load profile conditions are evaluated with [expr](https://github.com/expr-lang/expr). The
+standard settings above (hours, minimum state of charge, maximum energy) are checked by the
+forecast engine in Go, so it can report *why* a profile did not run. The optional `condition`
+is an expr expression that must also be true. Custom behaviour is written as a condition.
 
 Expressions are evaluated against the Simulation State, for example:
 
@@ -551,6 +556,12 @@ Solar View is a self-hosted, single-user application.
 - Multiple users, roles or sharing.
 - `max_energy` periods other than one day (planned for later).
 - A plugin registry or installing plugins from the UI.
+
+## Implementation
+
+The implementation spec is in [`docs/spec/`](docs/spec/00-overview.md). It covers the
+repository layout, build order, database schema, exact algorithms and the HTTP API. Build with
+`make build` (Go only) or `make release` (UI + Go). Run tests with `make test`.
 
 ## Technologies
 

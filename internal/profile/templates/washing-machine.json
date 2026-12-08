@@ -1,0 +1,22 @@
+{
+  "name": "washing-machine",
+  "title": "Washing machine",
+  "description": "Run one wash cycle per day. Not interrupted once started.",
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "power_w": { "type": "number", "title": "Average power (W)", "default": 500, "exclusiveMinimum": 0 },
+      "cycle_energy_wh": { "type": "number", "title": "Energy per cycle (Wh)", "default": 1000, "exclusiveMinimum": 0 }
+    },
+    "required": ["power_w", "cycle_energy_wh"]
+  },
+  "profile": {
+    "name": "Washing machine",
+    "enabled": true,
+    "flexible": false,
+    "hours": [{ "start": "09:00", "end": "15:00" }],
+    "min_state_of_charge_pct": 50,
+    "condition": ""
+  },
+  "bindings": { "power_w": "power_w", "max_energy.amount_wh": "cycle_energy_wh" }
+}

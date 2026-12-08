@@ -1,0 +1,155 @@
+# 08 HTTP API
+
+## General rules
+
+- **Routing.** Use the standard library `http.ServeMux` with Go 1.22 method patterns, e.g.
+  `mux.HandleFunc("GET /api/power-plants/{id}", h.getPlant)`.
+- **Bodies.** Requests and responses are JSON (`Content-Type: application/json`). Reject
+  request bodies over 1 MiB (`http.MaxBytesReader`).
+- **Unknown fields.** Decode with `DisallowUnknownFields`. An unknown field returns 400
+  `bad_request`.
+- **Errors** always have this shape:
+  ```json
+  { "error": { "code": "validation_failed", "message": "Invalid power plant", "fields": { "battery.capacity_wh": "must be greater than 0" } } }
+  ```
+  | Status | Code |
+  |---|---|
+  | 400 | `bad_request`, `validation_failed` |
+  | 401 | `unauthorized` |
+  | 403 | `csrf` |
+  | 404 | `not_found`, `no_data` |
+  | 409 | `already_set_up`, `in_use`, `conflict` |
+  | 429 | `too_many_attempts` |
+  | 500 | `internal` (log the real error; never send it to the client) |
+- **Times** in query parameters are RFC 3339. Invalid values → 400.
+- **Lists** are returned as JSON arrays, never `null`.
+- **Request logging.** Middleware logs method, path, status and duration at `debug`. Requests
+  that end in 5xx are logged at `error`.
+
+### Middleware order (outermost first)
+
+1. Recover
+2. Request logging
+3. Security headers: `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`,
+   `X-Frame-Options: DENY`
+4. CSRF (API only)
+5. Auth (API only)
+
+## Endpoints
+
+### System and auth
+
+| Method & path | Body | Response |
+|---|---|---|
+| `GET /api/health` | – | `{"status":"ok","version":"..."}` |
+| `GET /api/session` | – | `{"authenticated":bool,"setup_required":bool}` |
+| `POST /api/setup` | `{"password"}` | 204 + cookie |
+| `POST /api/login` | `{"password"}` | 204 + cookie, or 401 |
+| `POST /api/logout` | – | 204 |
+| `PUT /api/password` | `{"current_password","new_password"}` | 204 |
+| `GET /api/timezone?latitude=&longitude=` | – | `{"time_zone":"America/Denver"}` |
+
+### Plugins and instances
+
+| Method & path | Body | Response |
+|---|---|---|
+| `GET /api/plugins` | – | `[{name, version, type, title, description, config_schema, bundled, load_error, last_reload_error, loaded_at}]` |
+| `GET /api/plugin-instances?type=` | – | `[PluginInstance]` with secrets masked |
+| `POST /api/plugin-instances` | `{plugin_name, name, config, enabled}` | 201 `PluginInstance` |
+| `GET /api/plugin-instances/{id}` | – | `PluginInstance` |
+| `PUT /api/plugin-instances/{id}` | `{name, config, enabled}` | `PluginInstance` |
+| `DELETE /api/plugin-instances/{id}` | – | 204, or 409 `in_use` with `fields.references = "plant:<name>, profile:<name>"` |
+| `POST /api/plugin-instances/{id}/test` | `{"power_plant_id": optional}` | `{"ok":bool,"result":any,"error":string,"duration_ms":int}` |
+
+**Test behaviour by type.** Always returns 200; failures are reported with `ok: false`.
+
+| Type | What "test" does |
+|---|---|
+| inverter | `fetch` for the last 10 minutes |
+| weather | `fetch` for the next 24 hours. Requires `power_plant_id` for the location; without it, returns 400. |
+| load_controller | `read`; if unsupported, the result is `"read not supported"` |
+| alert | `send` with a test message (`test: true`) |
+
+**Create and update** do the following:
+1. Look up the plugin. If it doesn't exist or failed to load, return 400.
+2. Merge secrets (`01-runtime.md`).
+3. Validate against `config_schema`. Errors go into `fields` keyed by JSON pointer.
+4. Encrypt secrets and save.
+5. Call `scheduler.Reload()`.
+
+### Power plants
+
+| Method & path | Body | Response |
+|---|---|---|
+| `GET /api/power-plants` | – | `[PlantSummary]` (below) |
+| `POST /api/power-plants` | `PowerPlant` | 201 `PowerPlant` |
+| `GET /api/power-plants/{id}` | – | `PowerPlant` |
+| `PUT /api/power-plants/{id}` | `PowerPlant` | `PowerPlant` |
+| `DELETE /api/power-plants/{id}` | – | 204 (cascades: profiles, snapshots, weather, forecast, predictions, plant alerts) |
+| `GET /api/power-plants/{id}/snapshots?from=&to=&resolution=raw\|hourly` | – | `[PlantSnapshot]` or `[PlantHourly]` |
+| `GET /api/power-plants/{id}/weather?from=&to=` | – | `[WeatherSnapshot]` (as chosen by `WeatherForRange`) |
+| `GET /api/power-plants/{id}/forecast` | – | `Forecast`, or 404 `no_data` |
+| `POST /api/power-plants/{id}/forecast/run` | – | `Forecast` (synchronous `RunNow`) |
+| `GET /api/power-plants/{id}/accuracy?days=14` | – | `[{hour_start, predicted_w, actual_w, curtailed}]` |
+| `GET /api/power-plants/{id}/base-load` | – | `{hour_w:[24], source:[24], computed_at}` |
+| `GET /api/power-plants/{id}/alerts?state=active\|resolved\|all` | – | `[Alert]`, including `plugin_error` alerts for referenced instances |
+
+**Snapshot query rules:**
+- `from` defaults to now − 24 h and `to` defaults to now.
+- `resolution=raw` is allowed only for ranges ≤ 3 days; otherwise 400.
+- Without a `resolution` parameter: use `raw` for ranges ≤ 2 days, otherwise `hourly`.
+
+**`PlantSummary`:**
+
+```json
+{ "id", "name", "time_zone",
+  "latest_snapshot": PlantSnapshot | null,
+  "forecast_summary": { "generated_at", "stale", "min_soc_pct", "min_soc_time", "next_event": Event | null } | null,
+  "active_alert_count": 3 }
+```
+
+**Create and update** do the following:
+1. Decode the body.
+2. `ApplyDefaults()`, then `Validate()`.
+3. Check that referenced instances exist with the correct types.
+4. Save.
+5. Call `scheduler.Reload()` and `runner.InvalidatePlant(id)`, then `runner.Trigger(id)`.
+
+### Load profiles
+
+| Method & path | Body | Response |
+|---|---|---|
+| `GET /api/power-plants/{id}/load-profiles` | – | `[LoadProfile]` sorted by priority descending, each with `control: {manual_override, last_error, applied_running} \| null` |
+| `POST /api/power-plants/{id}/load-profiles` | `LoadProfile` (`priority` ignored) | 201 `LoadProfile` (highest priority) |
+| `PUT /api/load-profiles/{id}` | `LoadProfile` (`priority` ignored) | `LoadProfile` |
+| `DELETE /api/load-profiles/{id}` | – | 204 (switches the controller off first, see `07`) |
+| `PUT /api/power-plants/{id}/load-profiles/order` | `{"ids":[...]}`, highest priority first, must contain exactly all profile IDs | `[LoadProfile]` |
+| `POST /api/load-profiles/{id}/resume` | – | 204 |
+| `POST /api/load-profiles/validate-condition` | `{"condition"}` | `{"ok":bool,"error":string}` |
+| `GET /api/load-profile-templates` | – | `[{name,title,description,config_schema}]` |
+| `POST /api/load-profile-templates/{name}/instantiate` | `{"config":{...}}` | `LoadProfile` draft (not saved) |
+
+**Reordering.** Assign priorities `n, n−1, …, 1` in one transaction. To avoid violating the
+unique constraint along the way, first set all priorities to their negative values, then set
+the final values.
+
+After any profile change, call `runner.InvalidatePlant` and `runner.Trigger`.
+
+### Alerts
+
+| Method & path | Response |
+|---|---|
+| `GET /api/alerts?state=active\|resolved\|all&limit=100` | `[Alert]`, newest `last_seen_at` first |
+| `GET /api/alerts/{id}` | `Alert` + `deliveries: [{plugin_instance_id, instance_name, state, status, attempts, last_error, sent_at}]` |
+
+## SPA serving (`internal/api/spa.go`)
+
+The handler is mounted at `/` for every path that doesn't start with `/api/`.
+
+1. Clean the path. If the file exists in the dist FS, serve it with `http.FileServerFS`.
+   - Files under `/assets/` get `Cache-Control: public, max-age=31536000, immutable`.
+   - Everything else gets `Cache-Control: no-cache`.
+2. Otherwise, serve `index.html` (client-side routing) with `no-cache`.
+3. If `index.html` is missing, serve the plain-text "UI not built" message (`01-runtime.md`).
+
+In `--dev` mode, use `os.DirFS("web/dist")` instead of the embed.

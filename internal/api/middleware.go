@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"solarview/internal/auth"
 )
 
 // publicAPI lists the routes that do not require a session.
@@ -38,6 +40,7 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 
 func (s *Server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.recordBaseURL(r)
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
@@ -79,8 +82,24 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// TODO(M2): read the auth.CookieName cookie and call s.Auth.Check.
-		// Until M2 is done every request is allowed so M1 can be tested.
+		if s.Auth == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		cookie, err := r.Cookie(auth.CookieName)
+		if err != nil || cookie.Value == "" {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "login required", nil)
+			return
+		}
+		ok, err := s.Auth.Check(r.Context(), cookie.Value)
+		if err != nil {
+			s.writeInternal(w, r, err)
+			return
+		}
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "login required", nil)
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
 }

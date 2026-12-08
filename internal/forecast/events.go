@@ -1,6 +1,8 @@
 package forecast
 
 import (
+	"sort"
+
 	"solarview/internal/model"
 )
 
@@ -34,6 +36,14 @@ func (c *eventCollector) addOnce(dedupKey string, e model.Event) {
 
 // sorted returns events sorted by Time, then Type.
 func (c *eventCollector) sorted() []model.Event {
-	// TODO(M7): sort.SliceStable by Time then Type.
+	sort.SliceStable(c.events, func(i, j int) bool {
+		if !c.events[i].Time.Equal(c.events[j].Time) {
+			return c.events[i].Time.Before(c.events[j].Time)
+		}
+		return c.events[i].Type < c.events[j].Type
+	})
+	if c.events == nil {
+		return []model.Event{}
+	}
 	return c.events
 }

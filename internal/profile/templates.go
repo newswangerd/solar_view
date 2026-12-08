@@ -53,6 +53,51 @@ func Templates() ([]Template, error) {
 //
 // See docs/spec/06-forecast.md § Templates.
 func Instantiate(t Template, config map[string]any) (model.LoadProfile, error) {
-	// TODO(M7)
-	return model.LoadProfile{}, fmt.Errorf("profile: Instantiate not implemented")
+	cfg := FillDefaults(t.ConfigSchema, config)
+	if err := ValidateConfig(t.ConfigSchema, cfg); err != nil {
+		return model.LoadProfile{}, &TemplateInstantiationError{Message: JoinFieldError(err)}
+	}
+
+	p := t.Profile
+	p.Hours = append([]model.TimeWindow(nil), t.Profile.Hours...)
+	p.Config = cloneMap(cfg)
+	p.ConfigSchema = t.ConfigSchema
+	p.ID = ""
+	p.PowerPlantID = ""
+	p.Priority = 0
+	if p.MaxEnergy != nil {
+		me := *p.MaxEnergy
+		p.MaxEnergy = &me
+	}
+
+	if _, err := CheckPower(p.PowerExpression, p.Config, previewSamples50()); err != nil {
+		return model.LoadProfile{}, &TemplateInstantiationError{Message: "power expression: " + err.Error()}
+	}
+
+	for target, key := range t.Bindings {
+		v, ok := p.Config[key]
+		if !ok {
+			return model.LoadProfile{}, &TemplateInstantiationError{Message: fmt.Sprintf("binding %s: config key %q is missing", target, key)}
+		}
+		f, ok := toFloat(v)
+		if !ok {
+			return model.LoadProfile{}, &TemplateInstantiationError{Message: fmt.Sprintf("binding %s: config key %q is not a number", target, key)}
+		}
+		switch target {
+		case "max_energy.amount_wh":
+			p.MaxEnergy = &model.EnergyLimit{AmountWh: f, Period: model.EnergyPeriodDay}
+		case "min_state_of_charge_pct":
+			p.MinStateOfChargePct = f
+		default:
+			return model.LoadProfile{}, &TemplateInstantiationError{Message: "unknown binding target " + target}
+		}
+	}
+
+	p.Template = t.Name
+	return p, nil
+}
+
+func previewSamples50() []Data {
+	_, samples := PreviewSamples(50)
+	return samples
 }

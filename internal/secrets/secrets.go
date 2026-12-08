@@ -91,36 +91,192 @@ func (b *Box) Decrypt(s string) (string, error) {
 }
 
 // SecretFields returns the top-level property names marked "x-secret": true
-// in a JSON schema.
+// in a JSON schema. Only top-level string properties can be secret.
 func SecretFields(schema json.RawMessage) ([]string, error) {
-	// TODO(M3): parse schema.properties and collect names where
-	// properties[name]["x-secret"] == true and type == "string".
-	return nil, nil
+	if len(schema) == 0 {
+		return nil, nil
+	}
+	var doc struct {
+		Properties map[string]struct {
+			Type    string `json:"type"`
+			XSecret bool   `json:"x-secret"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(schema, &doc); err != nil {
+		return nil, fmt.Errorf("parsing config schema: %w", err)
+	}
+	var out []string
+	for name, prop := range doc.Properties {
+		if prop.XSecret && prop.Type == "string" {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
+func unmarshalObject(raw json.RawMessage) (map[string]any, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return map[string]any{}, nil
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, fmt.Errorf("config must be a JSON object: %w", err)
+	}
+	if obj == nil {
+		obj = map[string]any{}
+	}
+	return obj, nil
+}
+
+func encValue(m map[string]any, name string) (string, bool) {
+	v, ok := m[name]
+	if !ok {
+		return "", false
+	}
+	obj, ok := v.(map[string]any)
+	if !ok {
+		return "", false
+	}
+	s, ok := obj["$enc"].(string)
+	return s, ok
 }
 
 // SealConfig converts an incoming API config into its stored form:
 // plaintext secrets are encrypted, Unchanged values keep the value from
 // stored, and missing/null secrets are removed.
 func (b *Box) SealConfig(incoming, stored json.RawMessage, secretFields []string) (json.RawMessage, error) {
-	// TODO(M4): implement per docs/spec/01-runtime.md § Secrets.
-	return nil, errors.New("secrets: SealConfig not implemented")
+	in, err := unmarshalObject(incoming)
+	if err != nil {
+		return nil, err
+	}
+	old, err := unmarshalObject(stored)
+	if err != nil {
+		return nil, err
+	}
+	isSecret := map[string]bool{}
+	for _, f := range secretFields {
+		isSecret[f] = true
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		if !isSecret[k] {
+			out[k] = v
+		}
+	}
+	for _, name := range secretFields {
+		v, present := in[name]
+		if !present || v == nil {
+			continue // removed
+		}
+		s, ok := v.(string)
+		if !ok {
+			out[name] = v
+			continue
+		}
+		if s == Unchanged {
+			if enc, ok := encValue(old, name); ok {
+				out[name] = map[string]any{"$enc": enc}
+			}
+			continue
+		}
+		enc, err := b.Encrypt(s)
+		if err != nil {
+			return nil, err
+		}
+		out[name] = map[string]any{"$enc": enc}
+	}
+	return json.Marshal(out)
 }
 
 // OpenConfig decrypts a stored config into plaintext (for validation).
 func (b *Box) OpenConfig(stored json.RawMessage, secretFields []string) (json.RawMessage, error) {
-	// TODO(M3)
-	return nil, errors.New("secrets: OpenConfig not implemented")
+	obj, err := unmarshalObject(stored)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range secretFields {
+		v, present := obj[name]
+		if !present {
+			continue
+		}
+		encObj, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		enc, ok := encObj["$enc"].(string)
+		if !ok {
+			continue
+		}
+		plain, err := b.Decrypt(enc)
+		if err != nil {
+			return nil, err
+		}
+		obj[name] = plain
+	}
+	return json.Marshal(obj)
 }
 
 // MaskConfig replaces stored secrets with Unchanged for API responses.
 func MaskConfig(stored json.RawMessage, secretFields []string) (json.RawMessage, error) {
-	// TODO(M4)
-	return nil, errors.New("secrets: MaskConfig not implemented")
+	obj, err := unmarshalObject(stored)
+	if err != nil {
+		return nil, err
+	}
+	// Mask any encrypted value even if it is no longer listed in the current
+	// schema, so ciphertext never reaches the UI.
+	for name, v := range obj {
+		if encObj, ok := v.(map[string]any); ok {
+			if _, ok := encObj["$enc"].(string); ok {
+				obj[name] = Unchanged
+			}
+		}
+	}
+	for _, name := range secretFields {
+		if v, present := obj[name]; present {
+			if v == nil {
+				delete(obj, name)
+				continue
+			}
+			if v == Unchanged {
+				continue
+			}
+			if _, ok := v.(map[string]any); ok {
+				continue // already masked above
+			}
+			obj[name] = Unchanged
+		}
+	}
+	return json.Marshal(obj)
 }
 
 // SplitConfig returns the plugin-facing config (secrets removed) and the
 // decrypted secrets map for secrets.get().
 func (b *Box) SplitConfig(stored json.RawMessage, secretFields []string) (config map[string]any, secretValues map[string]string, err error) {
-	// TODO(M3)
-	return nil, nil, errors.New("secrets: SplitConfig not implemented")
+	obj, err := unmarshalObject(stored)
+	if err != nil {
+		return nil, nil, err
+	}
+	secretValues = map[string]string{}
+	for _, name := range secretFields {
+		v, present := obj[name]
+		if !present {
+			continue
+		}
+		if encObj, ok := v.(map[string]any); ok {
+			if enc, ok := encObj["$enc"].(string); ok {
+				plain, err := b.Decrypt(enc)
+				if err != nil {
+					return nil, nil, fmt.Errorf("decrypting secret %q: %w", name, err)
+				}
+				secretValues[name] = plain
+				delete(obj, name)
+				continue
+			}
+		}
+		if s, ok := v.(string); ok {
+			secretValues[name] = s
+		}
+		delete(obj, name)
+	}
+	return obj, secretValues, nil
 }

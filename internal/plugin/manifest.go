@@ -1,10 +1,11 @@
 package plugin
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/dop251/goja"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -30,15 +31,64 @@ func Compile(name, src string) (*goja.Program, error) {
 	return goja.Compile(name+"/index.js", src, false)
 }
 
+// loadManifestAndFunctions runs the program in a loading-mode runtime (host
+// functions throw) and extracts the manifest and the set of exported
+// functions.
+func loadManifestAndFunctions(prog *goja.Program, dirName string) (model.PluginManifest, *jsonschema.Schema, map[string]bool, error) {
+	vm := goja.New()
+	vm.SetFieldNameMapper(goja.TagFieldNameMapper("json", true))
+	if err := installHostAPI(vm, hostEnv{loading: true, pluginName: dirName}); err != nil {
+		return model.PluginManifest{}, nil, nil, err
+	}
+	if _, err := vm.RunProgram(prog); err != nil {
+		return model.PluginManifest{}, nil, nil, fmt.Errorf("running plugin: %w", err)
+	}
+	exportsVal := vm.Get("module").ToObject(vm).Get("exports")
+	if exportsVal == nil || goja.IsUndefined(exportsVal) || goja.IsNull(exportsVal) {
+		return model.PluginManifest{}, nil, nil, fmt.Errorf("plugin did not assign module.exports")
+	}
+	exports := exportsVal.ToObject(vm)
+
+	funcs := map[string]bool{}
+	for _, key := range exports.Keys() {
+		if _, ok := goja.AssertFunction(exports.Get(key)); ok {
+			funcs[key] = true
+		}
+	}
+
+	manifestVal := exports.Get("manifest")
+	if manifestVal == nil || goja.IsUndefined(manifestVal) || goja.IsNull(manifestVal) {
+		return model.PluginManifest{}, nil, nil, fmt.Errorf("plugin did not export a manifest")
+	}
+	raw, err := json.Marshal(manifestVal.Export())
+	if err != nil {
+		return model.PluginManifest{}, nil, nil, fmt.Errorf("encoding manifest: %w", err)
+	}
+	var manifest model.PluginManifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return model.PluginManifest{}, nil, nil, fmt.Errorf("decoding manifest: %w", err)
+	}
+	if err := ValidateManifest(manifest, dirName); err != nil {
+		return model.PluginManifest{}, nil, nil, err
+	}
+	for _, fn := range requiredFunctions[manifest.Type] {
+		if !funcs[fn] {
+			return model.PluginManifest{}, nil, nil, fmt.Errorf("plugin type %q must export a %s function", manifest.Type, fn)
+		}
+	}
+	schema, err := CompileSchema(manifest.Name, manifest.ConfigSchema)
+	if err != nil {
+		return model.PluginManifest{}, nil, nil, err
+	}
+	return manifest, schema, funcs, nil
+}
+
 // LoadManifest runs the program in a loading-mode runtime (host functions
 // throw), validates module.exports.manifest and required functions, and
 // compiles the config schema. dirName is the plugin's directory name.
 func LoadManifest(prog *goja.Program, dirName string) (model.PluginManifest, *jsonschema.Schema, error) {
-	// TODO(M3): newRuntime(loadingMode) → RunProgram → read module.exports;
-	// export manifest via JSON round-trip; ValidateManifest; check required
-	// functions are callable (goja.AssertFunction); compile schema with
-	// CompileSchema.
-	return model.PluginManifest{}, nil, fmt.Errorf("plugin: LoadManifest not implemented")
+	m, s, _, err := loadManifestAndFunctions(prog, dirName)
+	return m, s, err
 }
 
 // ValidateManifest checks the manifest rules in docs/spec/03-plugins.md.
@@ -52,9 +102,9 @@ func ValidateManifest(m model.PluginManifest, dirName string) error {
 		return fmt.Errorf("manifest version %q must be MAJOR.MINOR.PATCH", m.Version)
 	case requiredFunctions[m.Type] == nil:
 		return fmt.Errorf("manifest type %q is invalid", m.Type)
-	case len(m.Title) == 0 || len(m.Title) > 100:
+	case utf8.RuneCountInString(m.Title) == 0 || utf8.RuneCountInString(m.Title) > 100:
 		return fmt.Errorf("manifest title must be 1-100 characters")
-	case len(m.Description) > 500:
+	case utf8.RuneCountInString(m.Description) > 500:
 		return fmt.Errorf("manifest description must be at most 500 characters")
 	}
 	return nil
@@ -99,7 +149,18 @@ func parseVersion(v string) [3]int {
 		return out
 	}
 	for i, p := range strings.SplitN(v, ".", 3) {
-		out[i], _ = strconv.Atoi(p)
+		out[i], _ = parseSmallInt(p)
 	}
 	return out
+}
+
+func parseSmallInt(s string) (int, error) {
+	n := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return 0, fmt.Errorf("not a digit")
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, nil
 }

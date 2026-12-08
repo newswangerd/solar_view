@@ -2,7 +2,10 @@ package model
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // LoadProfile describes when a load may run and how much power it draws.
@@ -66,6 +69,73 @@ const EnergyPeriodDay = "day"
 // controller reference are checked by the API.
 func (p *LoadProfile) Validate() ValidationErrors {
 	errs := ValidationErrors{}
-	// TODO(M4): implement.
+	if name := strings.TrimSpace(p.Name); utf8.RuneCountInString(name) < 1 || utf8.RuneCountInString(name) > 100 {
+		errs.Add("name", "must be 1-100 characters")
+	}
+	if len(p.Hours) > 8 {
+		errs.Add("hours", "must have at most 8 windows")
+	}
+	for i, w := range p.Hours {
+		prefix := fmt.Sprintf("hours[%d]", i)
+		s, err := parseClock(w.Start)
+		if err != nil {
+			errs.Add(prefix+".start", "must be HH:MM")
+			continue
+		}
+		e, err := parseClock(w.End)
+		if err != nil {
+			errs.Add(prefix+".end", "must be HH:MM or 24:00")
+			continue
+		}
+		if s == e {
+			errs.Add(prefix, "start and end must differ")
+		}
+	}
+	if p.MaxEnergy != nil {
+		if p.MaxEnergy.AmountWh <= 0 {
+			errs.Add("max_energy.amount_wh", "must be greater than 0")
+		}
+		if p.MaxEnergy.Period != EnergyPeriodDay {
+			errs.Add("max_energy.period", `must be "day"`)
+		}
+	}
+	if p.MinStateOfChargePct < 0 || p.MinStateOfChargePct > 100 {
+		errs.Add("min_state_of_charge_pct", "must be between 0 and 100")
+	}
 	return errs
+}
+
+// parseClock parses HH:MM (or 24:00) into minutes since midnight.
+func parseClock(s string) (int, error) {
+	if len(s) != 5 || s[2] != ':' {
+		return 0, fmt.Errorf("invalid time %q", s)
+	}
+	hh, err := twoDigits(s[0:2])
+	if err != nil {
+		return 0, err
+	}
+	mm, err := twoDigits(s[3:5])
+	if err != nil {
+		return 0, err
+	}
+	if mm > 59 {
+		return 0, fmt.Errorf("invalid minutes in %q", s)
+	}
+	if hh == 24 {
+		if mm != 0 {
+			return 0, fmt.Errorf("invalid time %q", s)
+		}
+		return 1440, nil
+	}
+	if hh > 23 {
+		return 0, fmt.Errorf("invalid hour in %q", s)
+	}
+	return hh*60 + mm, nil
+}
+
+func twoDigits(s string) (int, error) {
+	if len(s) != 2 || s[0] < '0' || s[0] > '9' || s[1] < '0' || s[1] > '9' {
+		return 0, fmt.Errorf("not a two-digit number")
+	}
+	return int(s[0]-'0')*10 + int(s[1]-'0'), nil
 }

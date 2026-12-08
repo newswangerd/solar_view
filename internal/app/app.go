@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,8 +59,17 @@ func Run(ctx context.Context, cfg config.Config, version string, log *slog.Logge
 	}
 	defer st.Close()
 	if created {
-		// TODO(M3): if plugin_instances already contain encrypted values,
-		// refuse to start (see docs/spec/01-runtime.md § Data directory layout).
+		instances, err := st.ListPluginInstances(ctx, "")
+		if err != nil {
+			return err
+		}
+		for _, inst := range instances {
+			if strings.Contains(string(inst.Config), `"$enc"`) {
+				_ = os.Remove(cfg.KeyPath()) // it was just generated; keep the error repeatable
+				return fmt.Errorf("secret key %s is missing but the database has encrypted plugin secrets; "+
+					"restore the key instead of generating a new one", cfg.KeyPath())
+			}
+		}
 		log.Info("created new secret key", "path", cfg.KeyPath())
 	}
 
@@ -72,11 +82,25 @@ func Run(ctx context.Context, cfg config.Config, version string, log *slog.Logge
 	// 5-6. Registry, runtime, host
 	registry := plugin.NewRegistry(cfg.PluginDir, bundled, log)
 	runtime := plugin.NewRuntime(log)
+	registry.Runtime = runtime
 	host := &plugin.Host{Registry: registry, Runtime: runtime, Store: st, Box: box, Log: log, Now: time.Now}
 	registry.LoadAll(ctx)
+	reconciled := map[string]bool{}
 	for _, p := range registry.List() {
+		reconciled[p.Name] = true
 		if err := plugin.Reconcile(ctx, host, p.Name); err != nil {
 			log.Error("reconciling plugin instances", "plugin", p.Name, "err", err)
+		}
+	}
+	if instances, err := st.ListPluginInstances(ctx, ""); err == nil {
+		for _, inst := range instances {
+			if reconciled[inst.PluginName] {
+				continue
+			}
+			reconciled[inst.PluginName] = true
+			if err := plugin.Reconcile(ctx, host, inst.PluginName); err != nil {
+				log.Error("reconciling plugin instances", "plugin", inst.PluginName, "err", err)
+			}
 		}
 	}
 
@@ -98,6 +122,15 @@ func Run(ctx context.Context, cfg config.Config, version string, log *slog.Logge
 		Calibrator: &calibration.Calibrator{Store: st, Log: log, Now: time.Now},
 	}
 	registry.OnChange = func(name string) {
+		if instances, err := st.ListPluginInstances(ctx, ""); err == nil {
+			ids := make([]string, 0, len(instances))
+			for _, inst := range instances {
+				if inst.PluginName == name {
+					ids = append(ids, inst.ID)
+				}
+			}
+			runtime.ClearCache(ids)
+		}
 		if err := plugin.Reconcile(ctx, host, name); err != nil {
 			log.Error("reconciling plugin instances", "plugin", name, "err", err)
 		}
@@ -113,6 +146,7 @@ func Run(ctx context.Context, cfg config.Config, version string, log *slog.Logge
 		Host: host, Runner: runner, Scheduler: scheduler, Alerts: alerts, Controller: ctrl,
 		UI: ui, Log: log,
 	}
+	alerts.BaseURL = srv.BaseURL
 
 	// 9. Background goroutines
 	bgCtx, cancelBG := context.WithCancel(ctx)

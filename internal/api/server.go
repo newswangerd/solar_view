@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"sync"
 
 	"solarview/internal/alert"
 	"solarview/internal/auth"
@@ -31,6 +32,9 @@ type Server struct {
 	Controller *control.Controller
 	UI         fs.FS // built UI (embedded, or os.DirFS in dev mode)
 	Log        *slog.Logger
+
+	baseURLMu sync.Mutex
+	baseURL   string
 }
 
 // Handler returns the complete HTTP handler with middleware applied.
@@ -43,4 +47,29 @@ func (s *Server) Handler() http.Handler {
 	root.Handle("/", s.spa())
 
 	return s.recoverer(s.logRequests(securityHeaders(root)))
+}
+
+// BaseURL returns the most recent request's scheme and host, or a localhost
+// default. Used in alert messages.
+func (s *Server) BaseURL() string {
+	s.baseURLMu.Lock()
+	defer s.baseURLMu.Unlock()
+	if s.baseURL == "" {
+		return "http://localhost:8080"
+	}
+	return s.baseURL
+}
+
+func (s *Server) recordBaseURL(r *http.Request) {
+	scheme := "http"
+	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+		scheme = "https"
+	}
+	host := r.Host
+	if host == "" {
+		return
+	}
+	s.baseURLMu.Lock()
+	s.baseURL = scheme + "://" + host
+	s.baseURLMu.Unlock()
 }

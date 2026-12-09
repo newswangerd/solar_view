@@ -131,12 +131,10 @@ The worker wakes on a channel signal from `dispatch` and also every 30 s.
 
 ### `Apply(ctx, plant, profiles, step0)`
 
-The runner passes **every** profile of the plant, enabled or not. For each profile with a
-non-empty `load_controller_instance_id` whose instance is runnable:
+For each profile with a non-empty `load_controller_instance_id` whose instance is runnable:
 
-1. `want := step0.Profiles[p.ID].Running`. A profile missing from the step counts as `false`.
-   It's missing when it's disabled and no active scenario runs it, so a profile is switched
-   off when it's disabled or when its scenario run ends.
+1. `want := step0.Profiles[p.ID].Running`. A profile missing from the step (disabled) counts
+   as `false`.
 2. Load `profile_control_state`.
 3. If `manual_override == 1`:
    - If `want != applied_running_at_override`, clear `manual_override` and continue to

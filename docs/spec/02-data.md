@@ -119,6 +119,7 @@ The API sorts horizon points by azimuth before saving.
   "load_controller_instance_id": "",
   "template": "",
   "builtin": "",
+  "scenario": null,
   "created_at": "...", "updated_at": "..."
 }
 ```
@@ -136,6 +137,7 @@ The API sorts horizon points by azimuth before saving.
 | `load_controller_instance_id` | Empty, or an existing instance of type `load_controller` |
 | `template` | Name of the template used to create the profile (informational only) |
 | `builtin` | Empty for a regular profile, or the name of a registered built-in profile (`builtin.Get` succeeds). Cannot be changed after creation. |
+| `scenario` | `null` for a recurring profile, or a `ScenarioSettings` object that makes the profile a **scenario** (see below). Not allowed on built-in profiles. |
 
 When `builtin` is set, `config` must validate against the built-in's `config_schema` and be
 accepted by its `New` func; errors go under `fields["config/<pointer>"]`.
@@ -153,146 +155,56 @@ A plant
 may have at most **one** enabled profile whose built-in has kind `base_load`. Otherwise return
 400 with `fields.builtin = "only one base load profile may be enabled"`.
 
-## Scenario (`model.Scenario`)
+### Scenario profiles
 
-A scenario is a saved set of one-off loads for a plant, such as "hot tub tonight" or "charge
-the EV by 50 kWh". It can be **simulated** (a what-if forecast compared with the normal one)
-or **activated** (its loads become part of the plant's real forecast until they finish). See
-`06-forecast.md` § Scenarios. Types live in `internal/model/scenario.go`.
+A **scenario** is a regular load profile with an end condition. It runs once: from
+`scenario.start_at` until its energy target is used or its end time passes, whichever comes
+first. Before and after that it doesn't run. In every other respect it is a normal profile:
+same table, same priority order, same enabled toggle, same hours, power expression, config,
+`max_energy`, flexible, minimum SOC and load controller, and it runs in the main forecast.
+See `06-forecast.md` § Scenario profiles.
 
 ```json
-{
-  "id": "...", "power_plant_id": "...",
-  "name": "Hot tub night",
-  "loads": [
-    { "kind": "fixed", "name": "Hot tub heat", "day": 0, "start": "17:00", "end": "23:00",
-      "power_w": 800, "energy_wh": null, "profile_id": "" },
-    { "kind": "fixed", "name": "Hot tub refill", "day": 1, "start": "09:00", "end": "10:30",
-      "power_w": 3000, "energy_wh": null, "profile_id": "" },
-    { "kind": "profile", "name": "EV to full", "day": 0, "start": "14:00", "end": "",
-      "power_w": null, "energy_wh": 50000, "profile_id": "<EV charging profile id>" }
-  ],
-  "activation": { "start_day": "2026-12-09", "activated_at": "2026-12-09T13:05:00Z" },
-  "finished_at": null,
-  "created_at": "...", "updated_at": "..."
+"scenario": {
+  "start_at": "2026-12-10T00:00:00Z",
+  "end_at": "2026-12-10T17:30:00Z",
+  "energy_wh": null
 }
 ```
 
 ```go
-type Scenario struct {
-    ID           string              `json:"id"`
-    PowerPlantID string              `json:"power_plant_id"`
-    Name         string              `json:"name"`
-    Loads        []ScenarioLoad      `json:"loads"`
-    Activation   *ScenarioActivation `json:"activation"`  // nil = not active
-    FinishedAt   *time.Time          `json:"finished_at"` // set when an activation finished on its own
-    CreatedAt    time.Time           `json:"created_at"`
-    UpdatedAt    time.Time           `json:"updated_at"`
-}
-
-type ScenarioActivation struct {
-    StartDay    string    `json:"start_day"`    // plant-local YYYY-MM-DD that "day 0" refers to
-    ActivatedAt time.Time `json:"activated_at"`
-}
-
-const (
-    ScenarioLoadFixed   = "fixed"
-    ScenarioLoadProfile = "profile"
-)
-
-type ScenarioLoad struct {
-    Kind      string   `json:"kind"`       // ScenarioLoadFixed or ScenarioLoadProfile
-    Name      string   `json:"name"`
-    Day       int      `json:"day"`        // days after the start day: 0 = the start day
-    Start     string   `json:"start"`      // local "HH:MM"
-    End       string   `json:"end"`        // fixed only: local "HH:MM" or "24:00"
-    PowerW    *float64 `json:"power_w"`    // fixed only
-    EnergyWh  *float64 `json:"energy_wh"`  // fixed: total energy over the block; profile: energy target
-    ProfileID string   `json:"profile_id"` // profile only
+// ScenarioSettings turns a load profile into a one-off scenario.
+// See docs/spec/02-data.md § Scenario profiles.
+type ScenarioSettings struct {
+    StartAt  time.Time  `json:"start_at"`  // UTC; the profile can't run before this
+    EndAt    *time.Time `json:"end_at"`    // UTC; the profile can't run at or after this
+    EnergyWh *float64   `json:"energy_wh"` // stop once the profile has used this much energy since StartAt
 }
 ```
 
-**Load kinds:**
-- `fixed`: a block of time `[start, end)` on day `day` with a known consumption. It always
-  runs. Exactly one of `power_w` (average power) or `energy_wh` (total energy spread evenly
-  over the block) is set. If `end` ≤ `start`, the block ends on the next day. `"24:00"` means
-  the next midnight. Examples: a dryer that uses 5 kWh from 14:00 to 16:00, or a hot tub at
-  800 W from 17:00 to 23:00.
-- `profile`: runs an existing **regular** load profile under its own rules (hours, power
-  expression, minimum SOC, flexible, priority), starting at `start` on day `day`, until it has
-  used `energy_wh`. During the run, the profile's daily `max_energy` is ignored. A disabled
-  profile also runs during the run. Example: the EV charging profile until 50 kWh.
+`LoadProfile` gets the field ``Scenario *ScenarioSettings `json:"scenario"` ``, placed after `Builtin`.
+It's stored in the profile's `config_json` like every other field, so no schema change is
+needed.
 
-`day` and the clock times are relative to a **start day** that is chosen when the scenario is
-simulated or activated. That way, a saved scenario can be reused on any day.
+Examples (times in the plant's zone):
 
-**Server-managed fields.** `id`, `power_plant_id`, `activation`, `finished_at`, `created_at`
-and `updated_at` are ignored on input. `activation` is set and cleared only by the activate
-and deactivate endpoints and by the forecast runner (`06-forecast.md` § Scenarios).
-`finished_at` is set by the runner when an activation finishes on its own, and cleared by
-activate.
+| Request | Profile |
+|---|---|
+| EV needs 50 kWh | A copy of the EV charging profile (same expression, hours, min SOC, daily `max_energy`), with `scenario = {start_at: now, end_at: null, energy_wh: 50000}` |
+| Dryer uses 5 kWh over the next two hours | `power_expression "2500"`, non-flexible, no hours, `scenario = {start_at: now, end_at: now + 2 h, energy_wh: 5000}` |
+| Hot tub: 800 W 17:00–23:00, then 3000 W 09:00–10:30 the next day | hours `17:00–23:00` and `09:00–10:30`, `power_expression "data.hour >= 17 ? 800 : 3000"`, `scenario = {start_at: today 17:00, end_at: tomorrow 10:30, energy_wh: null}` |
 
-### Validation (`model.(*Scenario).Validate() model.ValidationErrors`)
-
-Trim `name` and every `loads[i].name` before validating; the API saves the trimmed values.
+**Validation** (in `model.(*LoadProfile).Validate()`, only when `scenario != nil`):
 
 | Field | Rule (message) |
 |---|---|
-| `name` | 1–100 characters (`must be 1-100 characters`) |
-| `loads` | 1–20 entries (`must have 1-20 loads`) |
-| `loads[i].kind` | `fixed` or `profile` (`must be "fixed" or "profile"`). If the kind is invalid, skip the kind-specific rules for this load. |
-| `loads[i].name` | 1–100 characters (`must be 1-100 characters`) |
-| `loads[i].day` | 0 … 13 (`must be between 0 and 13`) |
-| `loads[i].start` | `HH:MM` from `00:00` to `23:59` (`must be HH:MM`) |
-| fixed: `loads[i].end` | `HH:MM` or `"24:00"` (`must be HH:MM or 24:00`). Must differ from `start` (`start and end must differ`, key `loads[i].end`). `"00:00"` and `"24:00"` both mean midnight, so start `"00:00"` with end `"24:00"` is a full day and valid. |
-| fixed: `loads[i].power_w` / `energy_wh` | Exactly one is set. Both or neither → `loads[i].power_w` = `set exactly one of power_w and energy_wh`. `power_w` must be > 0 and ≤ 1,000,000 (`must be between 0 and 1000000`). `energy_wh` must be > 0 and ≤ 10,000,000 (`must be between 0 and 10000000`). |
-| fixed: `loads[i].profile_id` | Must be `""` (`must be empty for fixed loads`) |
-| profile: `loads[i].profile_id` | Required (`is required`). The same profile must not appear in two loads of one scenario (`is already used by another load in this scenario`, on the later load). |
-| profile: `loads[i].energy_wh` | Required (`is required`). Must be > 0 and ≤ 10,000,000 (`must be between 0 and 10000000`). |
-| profile: `loads[i].end` | Must be `""` (`must be empty for profile loads`) |
-| profile: `loads[i].power_w` | Must be null (`must be empty for profile loads`) |
+| `scenario.start_at` | Not the zero time (`is required`) |
+| `scenario` | At least one of `end_at` and `energy_wh` is set (`set end_at, energy_wh or both`) |
+| `scenario.end_at` | If set, after `start_at` (`must be after start_at`) |
+| `scenario.energy_wh` | If set, > 0 and ≤ 10,000,000 (`must be between 0 and 10000000`) |
 
-Reuse `parseClock` from `profile.go` for the time fields. For `start`, also reject a parsed
-value of 1440 (`"24:00"`).
-
-The API also checks, using the store, that:
-- `name` is unique within the plant, case-insensitively (`must be unique within the power plant`).
-- Each `profile_id` names a profile of the **same** plant (`does not exist`).
-- That profile has `builtin == ""` (`must be a regular load profile`).
-
-### Storage
-
-Table `scenarios` (record `scenarioRecord` in `records.go`; `powerPlantRecord` declares it as
-a child with `constraint:OnDelete:CASCADE`):
-
-| Column | Type | Notes |
-|---|---|---|
-| `id` | text, primary key | |
-| `power_plant_id` | text, not null, indexed | FK → `power_plants.id`, cascade |
-| `name` | text, not null | |
-| `config_json` | text, not null | `{"loads":[...]}` (the `Loads` slice only) |
-| `active_start_day` | text, not null, default `''` | `''` = not active; otherwise `Activation.StartDay` |
-| `activated_at` | integer, nullable | ms; null when not active |
-| `finished_at` | integer, nullable | ms |
-| `created_at`, `updated_at` | integer, not null | ms |
-
-Store methods (`internal/store/store.go`):
-
-```go
-func (s *Store) ListScenarios(ctx context.Context, plantID string) ([]model.Scenario, error)  // ORDER BY name COLLATE NOCASE, then id
-func (s *Store) ActiveScenarios(ctx context.Context, plantID string) ([]model.Scenario, error) // active_start_day <> '', ORDER BY activated_at, then id
-func (s *Store) GetScenario(ctx context.Context, id string) (model.Scenario, error)            // ErrNotFound
-func (s *Store) CreateScenario(ctx context.Context, sc model.Scenario) (model.Scenario, error) // new ID if empty, created_at = updated_at = now, inactive, finished_at null; returns the stored row
-func (s *Store) UpdateScenario(ctx context.Context, sc model.Scenario) error                   // name, config_json, updated_at only; ErrNotFound
-func (s *Store) SetScenarioActivation(ctx context.Context, id string, a *model.ScenarioActivation, finishedAt *time.Time) error // ErrNotFound
-func (s *Store) DeleteScenario(ctx context.Context, id string) error                           // ErrNotFound
-func (s *Store) ScenariosUsingProfile(ctx context.Context, plantID, profileID string) ([]model.Scenario, error) // any load with kind "profile" and this profile_id, sorted like ListScenarios
-```
-
-`SetScenarioActivation` writes `active_start_day`, `activated_at` and `finished_at` with
-`Updates(map[string]any{...})`, because they may be set to zero values: `a == nil` stores
-`''` and null. It doesn't change `updated_at`. `Loads` is never `nil` in returned values; use
-`[]` when it's empty.
+The API also rejects `scenario != nil` when `builtin != ""`, with
+`fields.scenario = "built-in profiles can't be scenarios"`.
 
 ## Plugin instance (`model.PluginInstance`)
 
@@ -419,7 +331,6 @@ All database access goes through **GORM** (`gorm.io/gorm`) with the pure-Go
 | `plugin_oauth_tokens` | Encrypted OAuth token per plugin instance (cascade-deleted with the instance) | plugin OAuth |
 | `power_plants` | Plant config (`config_json`) + calibration factor | api, calibration |
 | `load_profiles` | Profile config + priority | api |
-| `scenarios` | Saved scenarios with their activation state (cascade-deleted with the plant) | api, forecast runner |
 | `inverter_snapshots` | Raw readings per inverter instance | ingest |
 | `plant_snapshots` | Combined readings per plant | ingest |
 | `plant_hourly` | Hourly averages per plant | ingest |
@@ -444,7 +355,6 @@ All database access goes through **GORM** (`gorm.io/gorm`) with the pure-Go
 | `alerts` with `state = 'resolved'` and their deliveries | 90 days by `resolved_at` |
 | `sessions` | Delete when expired |
 | `plugin_oauth_tokens` | Until disconnected or the instance is deleted (no time-based retention) |
-| `scenarios` | Until deleted by the user or the plant is deleted (no time-based retention) |
 
 Delete in batches of 10,000 rows until `RowsAffected == 0`. With GORM:
 

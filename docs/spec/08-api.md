@@ -148,7 +148,7 @@ expires after 10 minutes and is only created by an authenticated `start`.
 | `DELETE /api/power-plants/{id}` | – | 204 (cascades: profiles, snapshots, weather, forecast, predictions, plant alerts) |
 | `GET /api/power-plants/{id}/snapshots?from=&to=&resolution=raw\|hourly` | – | `[PlantSnapshot]` or `[PlantHourly]` |
 | `GET /api/power-plants/{id}/weather?from=&to=` | – | `[WeatherSnapshot]` (as chosen by `WeatherForRange`) |
-| `GET /api/power-plants/{id}/forecast` | – | `Forecast`, or 404 `no_data` |
+| `GET /api/power-plants/{id}/forecast` | – | `Forecast`, or 404 `no_data`. `scenarios` is always an array: `store.GetForecast` turns a missing or `null` value from an older stored forecast into `[]`. |
 | `POST /api/power-plants/{id}/forecast/run` | – | `Forecast` (synchronous `RunNow`) |
 | `POST /api/power-plants/{id}/backfill` | – | `{ok, error}`. Force-loads up to a week of history, recalibrates and triggers a forecast. |
 | `GET /api/power-plants/{id}/accuracy?days=14` | – | `[{hour_start, predicted_w, actual_w, curtailed, backfilled}]` |
@@ -183,7 +183,7 @@ expires after 10 minutes and is only created by an authenticated `start`.
 | `GET /api/power-plants/{id}/load-profiles` | – | `[LoadProfile]` sorted by priority descending, each with `control: {manual_override, last_error, applied_running} \| null` |
 | `POST /api/power-plants/{id}/load-profiles` | `LoadProfile` (`priority` ignored) | 201 `LoadProfile` (highest priority) |
 | `PUT /api/load-profiles/{id}` | `LoadProfile` (`priority` ignored) | `LoadProfile` |
-| `DELETE /api/load-profiles/{id}` | – | 204 (switches the controller off first, see `07`). 409 `in_use` with message `load profile is used by scenarios` and `fields.references = "scenario:<name>, scenario:<name>"` (from `ScenariosUsingProfile`, in that order) when any scenario of the plant has a profile load for it. Nothing is switched off or deleted then. |
+| `DELETE /api/load-profiles/{id}` | – | 204 (switches the controller off first, see `07`) |
 | `PUT /api/power-plants/{id}/load-profiles/order` | `{"ids":[...]}`, highest priority first, must contain exactly all profile IDs | `[LoadProfile]` |
 | `POST /api/load-profiles/{id}/resume` | – | 204 |
 | `POST /api/load-profiles/validate-power-expression` | `{"power_expression", "config": object (optional, default {}), "power_plant_id": optional}` | `{"ok":bool,"error":string,"preview":[{"label":"Cold (−5 °C)","power_w":3000}, …]}`. Runs `profile.CheckPower(power_expression, config, PreviewSamples(soc))`, so a missing `cfg.*` key is reported as an error. `preview` is present only when `ok`; see `06-forecast.md` § Power expressions. |
@@ -206,76 +206,20 @@ expires after 10 minutes and is only created by an authenticated `start`.
 3. Mandatory built-ins have their scheduling fields cleared.
 4. At most one enabled `base_load` built-in per plant.
 5. `PUT` must not change `builtin`. If it does, return 400 `fields.builtin = "cannot be changed"`.
+6. `scenario` must be `null`. Otherwise return 400 with
+   `fields.scenario = "built-in profiles can't be scenarios"`.
+
+**Scenario profiles** (`02-data.md` § Scenario profiles) use the normal profile endpoints.
+`scenario` is validated by `LoadProfile.Validate()`, and errors are keyed `scenario`,
+`scenario.start_at`, `scenario.end_at` and `scenario.energy_wh`. There are no extra
+endpoints. Enabling, disabling, editing and reordering a scenario profile triggers the
+forecast like any profile change.
 
 **Reordering.** Assign priorities `n, n−1, …, 1` in one transaction. To avoid violating the
 unique constraint along the way, first set all priorities to their negative values, then set
 the final values.
 
 After any profile change, call `runner.InvalidatePlant` and `runner.Trigger`.
-
-### Scenarios
-
-Handlers live in `internal/api/scenario_handlers.go`. See `02-data.md` § Scenario and
-`06-forecast.md` § Scenarios.
-
-| Method & path | Body | Response |
-|---|---|---|
-| `GET /api/power-plants/{id}/scenarios` | – | `[Scenario]` (`ListScenarios` order). 404 `not_found` for an unknown plant. |
-| `POST /api/power-plants/{id}/scenarios` | `Scenario` | 201 `Scenario` |
-| `GET /api/scenarios/{id}` | – | `Scenario` |
-| `PUT /api/scenarios/{id}` | `Scenario` | `Scenario`. 409 `conflict` with message `deactivate the scenario before editing it` when it's active. |
-| `DELETE /api/scenarios/{id}` | – | 204. If it was active, call `runner.Trigger(plantID)` afterwards. |
-| `POST /api/scenarios/{id}/simulate` | `{"start_day": "YYYY-MM-DD"}` (optional) | `ScenarioSimulation` |
-| `POST /api/scenarios/{id}/activate` | `{"start_day": "YYYY-MM-DD"}` (optional) | `Scenario` with `activation` set |
-| `POST /api/scenarios/{id}/deactivate` | none (ignored) | `Scenario` with `activation: null`. Idempotent: an inactive scenario returns 200 unchanged. |
-
-Unknown scenario IDs return 404 `not_found` (`scenario not found`).
-
-**Create and update:**
-1. Decode the body. Server-managed fields (`id`, `power_plant_id`, `activation`,
-   `finished_at`, `created_at`, `updated_at`) are ignored. A `null` `loads` becomes `[]`.
-2. Trim `name` and each load `name`, then run `Validate()`.
-3. Run the store checks from `02-data.md` (unique name, profile exists in this plant, is
-   regular). Return all errors together as 400 `validation_failed` with message
-   `invalid scenario`.
-4. Save with `CreateScenario` or `UpdateScenario`. Return the stored scenario. Inactive
-   scenarios don't affect the forecast, so don't trigger it.
-
-**`start_day`.** It's optional for simulate and activate. Both endpoints accept an empty
-request body, which counts as `{}`; decode a non-empty body with the usual rules. When it's empty or missing, use
-the plant's current local day (`time.Now().In(plant.Location()).Format("2006-01-02")`).
-Otherwise it must parse as `2006-01-02` and lie between today and today + 13 days (local),
-inclusive. If not, return 400 `validation_failed` with message `invalid start day` and
-`fields.start_day = "must be a date from today to 13 days ahead"`.
-
-**Profile conflicts.** Before simulating or activating scenario `S`: for each `profile` load
-of `S`, look for another **active** scenario of the plant (not `S`) with a `profile` load for
-the same profile. If one exists, return 409 `conflict` with message
-`load profile "<profile name>" is already used by active scenario "<other scenario name>"`.
-
-**Simulate**, in this order:
-1. Scenario not found → 404. It's active → 409 `conflict` with message
-   `scenario is active; its loads are already in the forecast`.
-2. Validate `start_day`.
-3. Profile conflicts → 409.
-4. `runner.Simulate(ctx, plantID, scenario, startDay)`. `forecast.ErrNoData` → 404 `no_data`
-   (`no snapshot is available yet`). Any other error → 500.
-
-**Activate**, in this order:
-1. Scenario not found → 404. Already active → 409 `conflict` with message
-   `scenario is already active`.
-2. Validate `start_day`.
-3. Profile conflicts → 409.
-4. `SetScenarioActivation(id, &{StartDay, ActivatedAt: now}, nil)`. This clears
-   `finished_at`.
-5. `runner.Trigger(plantID)`, then return the stored scenario.
-
-**Deactivate:** if active, `SetScenarioActivation(id, nil, nil)` (`finished_at` is always
-null while a scenario is active), then `runner.Trigger(plantID)`. Return the stored
-scenario.
-
-**Forecast JSON.** `Forecast.scenarios` is always an array. `store.GetForecast` turns a
-missing or `null` value from an older stored forecast into `[]`.
 
 ### Alerts
 

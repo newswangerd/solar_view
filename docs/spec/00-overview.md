@@ -44,8 +44,7 @@ explaining what you chose.
 - **Context.** Every function that does I/O takes `ctx context.Context` as its first argument.
 - **No global state** except the `slog` default logger. Pass dependencies explicitly through
   struct fields, wired in `internal/app`.
-- **Pure core.** `internal/solar`, `internal/profile` and the engine side of `internal/forecast`
-  (`engine.go`, `events.go`, `scenario.go`) must not import
+- **Pure core.** `internal/solar`, `internal/forecast` and `internal/profile` must not import
   `internal/store`, `net/http` or anything else that does I/O. They take plain inputs and
   return plain outputs so they are easy to test.
 - **Floating point.** Use `float64`. Clamp values that physically cannot be negative
@@ -99,7 +98,7 @@ cmd → app → everything below
 api → {store, auth, secrets, plugin, forecast, ingest, alert, control, baseload, profile, tz, model}
 ingest → {store, plugin, model}
 forecast (runner.go) → {store, baseload, solar, profile, profile/builtin, model}
-forecast (engine.go, scenario.go) → {solar, profile, profile/builtin, model}  ← pure, no store
+forecast (engine.go) → {solar, profile, profile/builtin, model}  ← pure, no store
 alert → {store, plugin, model}
 control → {store, plugin, model}
 baseload, calibration → {store, solar, model}

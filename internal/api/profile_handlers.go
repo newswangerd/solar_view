@@ -276,6 +276,9 @@ func (s *Server) prepareProfile(ctx context.Context, plant model.PowerPlant, p *
 		filled, _ := json.Marshal(cfg)
 		fieldErrs := plugin.ConfigFieldErrors(schema, filled)
 		errs := model.ValidationErrors{}
+		if p.Scenario != nil {
+			errs.Add("scenario", "built-in profiles can't be scenarios")
+		}
 		for pointer, msg := range fieldErrs {
 			errs.Add("config"+pointer, msg)
 		}

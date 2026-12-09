@@ -71,12 +71,13 @@ type powerPlantRecord struct {
 	UpdatedAt         int64   `gorm:"not null;autoUpdateTime:milli"`
 
 	// Children, declared only so AutoMigrate creates ON DELETE CASCADE constraints.
-	Profiles []loadProfileRecord   `gorm:"foreignKey:PowerPlantID;constraint:OnDelete:CASCADE"`
-	Snaps    []plantSnapshotRecord `gorm:"foreignKey:PowerPlantID;constraint:OnDelete:CASCADE"`
-	Hourly   []plantHourlyRecord   `gorm:"foreignKey:PowerPlantID;constraint:OnDelete:CASCADE"`
-	Weather  []weatherRecord       `gorm:"foreignKey:PowerPlantID;constraint:OnDelete:CASCADE"`
-	Forecast *forecastRecord       `gorm:"foreignKey:PowerPlantID;constraint:OnDelete:CASCADE"`
-	Preds    []pvPredictionRecord  `gorm:"foreignKey:PowerPlantID;constraint:OnDelete:CASCADE"`
+	Profiles  []loadProfileRecord   `gorm:"foreignKey:PowerPlantID;constraint:OnDelete:CASCADE"`
+	Snaps     []plantSnapshotRecord `gorm:"foreignKey:PowerPlantID;constraint:OnDelete:CASCADE"`
+	Hourly    []plantHourlyRecord   `gorm:"foreignKey:PowerPlantID;constraint:OnDelete:CASCADE"`
+	Weather   []weatherRecord       `gorm:"foreignKey:PowerPlantID;constraint:OnDelete:CASCADE"`
+	Forecast  *forecastRecord       `gorm:"foreignKey:PowerPlantID;constraint:OnDelete:CASCADE"`
+	Preds     []pvPredictionRecord  `gorm:"foreignKey:PowerPlantID;constraint:OnDelete:CASCADE"`
+	Scenarios []scenarioRecord      `gorm:"foreignKey:PowerPlantID;constraint:OnDelete:CASCADE"`
 }
 
 func (powerPlantRecord) TableName() string { return "power_plants" }
@@ -96,6 +97,20 @@ type loadProfileRecord struct {
 }
 
 func (loadProfileRecord) TableName() string { return "load_profiles" }
+
+type scenarioRecord struct {
+	ID             string `gorm:"primaryKey"`
+	PowerPlantID   string `gorm:"not null;index"`
+	Name           string `gorm:"not null"`
+	ConfigJSON     string `gorm:"not null"` // {"loads":[...]}
+	ActiveStartDay string `gorm:"not null;default:''"`
+	ActivatedAt    *int64
+	FinishedAt     *int64
+	CreatedAt      int64 `gorm:"not null"`
+	UpdatedAt      int64 `gorm:"not null"`
+}
+
+func (scenarioRecord) TableName() string { return "scenarios" }
 
 type inverterSnapshotRecord struct {
 	PluginInstanceID string  `gorm:"primaryKey"`
@@ -235,6 +250,7 @@ var allRecords = []any{
 	&pluginOAuthTokenRecord{},
 	&powerPlantRecord{},
 	&loadProfileRecord{},
+	&scenarioRecord{},
 	&inverterSnapshotRecord{},
 	&plantSnapshotRecord{},
 	&plantHourlyRecord{},

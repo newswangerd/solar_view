@@ -534,6 +534,9 @@ func TestDeletePlantCascades(t *testing.T) {
 		PeriodStart: now, PeriodEnd: now.Add(time.Hour), Values: model.WeatherValues{},
 	}})
 	_ = s.SaveForecast(ctx, model.Forecast{PowerPlantID: "plant-1", GeneratedAt: now})
+	if _, err := s.CreateScenario(ctx, model.Scenario{PowerPlantID: "plant-1", Name: "Sc"}); err != nil {
+		t.Fatal(err)
+	}
 	_ = s.UpsertAlert(ctx, model.Alert{
 		ID: "al1", Key: "k", PowerPlantID: "plant-1", Type: "battery_empty",
 		Severity: "critical", State: "active", FirstSeenAt: now, LastSeenAt: now, ActivatedAt: now,
@@ -561,6 +564,10 @@ func TestDeletePlantCascades(t *testing.T) {
 	s.DB().Model(&forecastRecord{}).Count(&n)
 	if n != 0 {
 		t.Fatal("forecast not cascaded")
+	}
+	s.DB().Model(&scenarioRecord{}).Count(&n)
+	if n != 0 {
+		t.Fatal("scenarios not cascaded")
 	}
 	s.DB().Model(&alertRecord{}).Count(&n)
 	if n != 0 {
@@ -723,5 +730,175 @@ func TestOAuthTokenCascade(t *testing.T) {
 	}
 	if _, ok, err := s.GetOAuthToken(ctx, "i1"); err != nil || ok {
 		t.Fatalf("after cascade = %v, %v; want no row (foreign keys / cascade not working)", ok, err)
+	}
+}
+
+func floatPointer(v float64) *float64 { return &v }
+
+func TestScenarioRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if err := s.CreatePlant(ctx, testPlant()); err != nil {
+		t.Fatal(err)
+	}
+
+	sc := model.Scenario{
+		PowerPlantID: "plant-1",
+		Name:         "Hot tub night",
+		Loads: []model.ScenarioLoad{
+			{Kind: model.ScenarioLoadFixed, Name: "Hot tub heat", Day: 0, Start: "17:00", End: "23:00", PowerW: floatPointer(800)},
+			{Kind: model.ScenarioLoadProfile, Name: "EV", Day: 0, Start: "14:00", EnergyWh: floatPointer(50000), ProfileID: "p1"},
+		},
+	}
+	created, err := s.CreateScenario(ctx, sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.ID == "" || created.Activation != nil || created.FinishedAt != nil {
+		t.Fatalf("created scenario = %+v", created)
+	}
+	got, err := s.GetScenario(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != sc.Name || len(got.Loads) != 2 {
+		t.Fatalf("got %+v", got)
+	}
+	if got.Loads[0].PowerW == nil || *got.Loads[0].PowerW != 800 || got.Loads[0].EnergyWh != nil {
+		t.Fatalf("fixed load = %+v", got.Loads[0])
+	}
+	if got.Loads[1].EnergyWh == nil || *got.Loads[1].EnergyWh != 50000 || got.Loads[1].PowerW != nil {
+		t.Fatalf("profile load = %+v", got.Loads[1])
+	}
+	if got.Activation != nil || got.FinishedAt != nil {
+		t.Fatalf("activation/finished = %+v / %v", got.Activation, got.FinishedAt)
+	}
+
+	createdAt := got.CreatedAt
+	got.Name = "Renamed"
+	got.Loads = []model.ScenarioLoad{
+		{Kind: model.ScenarioLoadFixed, Name: "Dryer", Day: 0, Start: "14:00", End: "16:00", EnergyWh: floatPointer(5000)},
+	}
+	if err := s.UpdateScenario(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := s.GetScenario(ctx, got.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Name != "Renamed" || len(updated.Loads) != 1 || !updated.CreatedAt.Equal(createdAt) {
+		t.Fatalf("updated = %+v", updated)
+	}
+
+	// Case-insensitive name order, then ID.
+	var ids []string
+	for _, name := range []string{"b", "A", "c"} {
+		sc, err := s.CreateScenario(ctx, model.Scenario{PowerPlantID: "plant-1", Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, sc.ID)
+	}
+	list, err := s.ListScenarios(ctx, "plant-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, sc := range list {
+		names = append(names, sc.Name)
+	}
+	if len(names) != 4 || names[0] != "A" || names[1] != "b" || names[2] != "c" || names[3] != "Renamed" {
+		t.Fatalf("list order = %v", names)
+	}
+
+	// A stored forecast without a scenarios key reads back as an empty slice.
+	if err := s.SaveForecast(ctx, model.Forecast{PowerPlantID: "plant-1", GeneratedAt: time.Now().UTC(), Scenarios: nil}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := s.GetForecast(ctx, "plant-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Scenarios == nil || len(f.Scenarios) != 0 {
+		t.Fatalf("scenarios = %#v", f.Scenarios)
+	}
+
+	// ScenariosUsingProfile finds only profile loads for the given profile.
+	using, err := s.ScenariosUsingProfile(ctx, "plant-1", "p1")
+	if err != nil || len(using) != 0 {
+		t.Fatalf("using before update = %+v, %v", using, err)
+	}
+	got, _ = s.GetScenario(ctx, updated.ID)
+	got.Loads = []model.ScenarioLoad{
+		{Kind: model.ScenarioLoadProfile, Name: "EV", Day: 0, Start: "14:00", EnergyWh: floatPointer(1000), ProfileID: "p1"},
+	}
+	if err := s.UpdateScenario(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	using, err = s.ScenariosUsingProfile(ctx, "plant-1", "p1")
+	if err != nil || len(using) != 1 || using[0].ID != got.ID {
+		t.Fatalf("using = %+v, %v", using, err)
+	}
+
+	if err := s.DeleteScenario(ctx, got.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetScenario(ctx, got.ID); err != ErrNotFound {
+		t.Fatalf("after delete = %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteScenario(ctx, got.ID); err != ErrNotFound {
+		t.Fatalf("second delete = %v, want ErrNotFound", err)
+	}
+}
+
+func TestScenarioActivation(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if err := s.CreatePlant(ctx, testPlant()); err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.CreateScenario(ctx, model.Scenario{PowerPlantID: "plant-1", Name: "A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateScenario(ctx, model.Scenario{PowerPlantID: "plant-1", Name: "B"}); err != nil {
+		t.Fatal(err)
+	}
+
+	t1 := time.Now().UTC().Truncate(time.Millisecond)
+	if err := s.SetScenarioActivation(ctx, a.ID, &model.ScenarioActivation{StartDay: "2026-12-09", ActivatedAt: t1}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetScenario(ctx, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Activation == nil || got.Activation.StartDay != "2026-12-09" || !got.Activation.ActivatedAt.Equal(t1) {
+		t.Fatalf("activation = %+v", got.Activation)
+	}
+	active, err := s.ActiveScenarios(ctx, "plant-1")
+	if err != nil || len(active) != 1 || active[0].ID != a.ID {
+		t.Fatalf("active = %+v, %v", active, err)
+	}
+
+	t2 := t1.Add(time.Hour)
+	if err := s.SetScenarioActivation(ctx, a.ID, nil, &t2); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.GetScenario(ctx, a.ID)
+	if got.Activation != nil || got.FinishedAt == nil || !got.FinishedAt.Equal(t2) {
+		t.Fatalf("after deactivate = %+v / %v", got.Activation, got.FinishedAt)
+	}
+	active, err = s.ActiveScenarios(ctx, "plant-1")
+	if err != nil || len(active) != 0 {
+		t.Fatalf("active after deactivate = %+v, %v", active, err)
+	}
+
+	if err := s.SetScenarioActivation(ctx, a.ID, &model.ScenarioActivation{StartDay: "2026-12-10", ActivatedAt: t2}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.GetScenario(ctx, a.ID)
+	if got.Activation == nil || got.FinishedAt != nil {
+		t.Fatalf("after reactivate = %+v / %v", got.Activation, got.FinishedAt)
 	}
 }

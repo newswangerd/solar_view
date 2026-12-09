@@ -119,3 +119,100 @@ func TestLoadProfileValidate(t *testing.T) {
 		}
 	}
 }
+
+func f64(v float64) *float64 { return &v }
+
+func validScenario() Scenario {
+	return Scenario{
+		Name: "Hot tub night",
+		Loads: []ScenarioLoad{
+			{Kind: ScenarioLoadFixed, Name: "Hot tub heat", Day: 0, Start: "17:00", End: "23:00", PowerW: f64(800)},
+			{Kind: ScenarioLoadFixed, Name: "Hot tub refill", Day: 1, Start: "09:00", End: "10:30", PowerW: f64(3000)},
+		},
+	}
+}
+
+func validProfileLoad() ScenarioLoad {
+	return ScenarioLoad{Kind: ScenarioLoadProfile, Name: "EV", Day: 0, Start: "14:00", End: "", EnergyWh: f64(50000), ProfileID: "p1"}
+}
+
+func TestScenarioValidate(t *testing.T) {
+	s := validScenario()
+	if errs := s.Validate(); len(errs) != 0 {
+		t.Fatalf("valid scenario errors = %v", errs)
+	}
+	p := Scenario{Name: "EV", Loads: []ScenarioLoad{validProfileLoad()}}
+	if errs := p.Validate(); len(errs) != 0 {
+		t.Fatalf("valid profile scenario errors = %v", errs)
+	}
+	p = Scenario{Name: "Full day", Loads: []ScenarioLoad{
+		{Kind: ScenarioLoadFixed, Name: "Full day", Day: 0, Start: "00:00", End: "24:00", EnergyWh: f64(24000)},
+	}}
+	if errs := p.Validate(); len(errs) != 0 {
+		t.Fatalf("valid all-day scenario errors = %v", errs)
+	}
+
+	tests := []struct {
+		name   string
+		change func(*Scenario)
+		want   []string
+	}{
+		{"empty name", func(s *Scenario) { s.Name = "  " }, []string{"name"}},
+		{"no loads", func(s *Scenario) { s.Loads = []ScenarioLoad{} }, []string{"loads"}},
+		{"bad kind", func(s *Scenario) { s.Loads[0].Kind = "x" }, []string{"loads[0].kind"}},
+		{"bad day", func(s *Scenario) { s.Loads[0].Day = 14 }, []string{"loads[0].day"}},
+		{"bad start", func(s *Scenario) { s.Loads[0].Start = "24:00" }, []string{"loads[0].start"}},
+		{"end equals start", func(s *Scenario) { s.Loads[0].End = "17:00" }, []string{"loads[0].end"}},
+		{"both power and energy", func(s *Scenario) { s.Loads[0].EnergyWh = f64(1000) }, []string{"loads[0].power_w"}},
+		{"neither power nor energy", func(s *Scenario) { s.Loads[0].PowerW = nil }, []string{"loads[0].power_w"}},
+		{"zero power", func(s *Scenario) { s.Loads[0].PowerW = f64(0) }, []string{"loads[0].power_w"}},
+		{"fixed with profile", func(s *Scenario) { s.Loads[0].ProfileID = "p1" }, []string{"loads[0].profile_id"}},
+		{"profile without profile id", func(s *Scenario) {
+			l := validProfileLoad()
+			l.ProfileID = ""
+			s.Loads = append(s.Loads, l)
+		}, []string{"loads[2].profile_id"}},
+		{"profile without energy", func(s *Scenario) {
+			l := validProfileLoad()
+			l.EnergyWh = nil
+			s.Loads = append(s.Loads, l)
+		}, []string{"loads[2].energy_wh"}},
+		{"profile with end and power", func(s *Scenario) {
+			l := validProfileLoad()
+			l.End = "10:00"
+			l.PowerW = f64(5)
+			s.Loads = append(s.Loads, l)
+		}, []string{"loads[2].end", "loads[2].power_w"}},
+		{"duplicate profile", func(s *Scenario) {
+			s.Loads = append(s.Loads, validProfileLoad(), validProfileLoad())
+		}, []string{"loads[3].profile_id"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := validScenario()
+			tt.change(&s)
+			errs := s.Validate()
+			if len(errs) != len(tt.want) {
+				t.Fatalf("errors = %v, want keys %v", errs, tt.want)
+			}
+			for _, path := range tt.want {
+				if _, ok := errs[path]; !ok {
+					t.Errorf("missing validation error for %q (got %v)", path, errs)
+				}
+			}
+		})
+	}
+
+	s = Scenario{Name: "  Hot tub  ", Loads: []ScenarioLoad{
+		{Kind: ScenarioLoadFixed, Name: "  Hot tub heat  ", Day: 0, Start: "17:00", End: "23:00", PowerW: f64(800)},
+	}}
+	if errs := s.Validate(); len(errs) != 0 {
+		t.Fatalf("trim scenario errors = %v", errs)
+	}
+	if s.Name != "Hot tub" {
+		t.Errorf("scenario name = %q, want %q", s.Name, "Hot tub")
+	}
+	if s.Loads[0].Name != "Hot tub heat" {
+		t.Errorf("load name = %q, want %q", s.Loads[0].Name, "Hot tub heat")
+	}
+}

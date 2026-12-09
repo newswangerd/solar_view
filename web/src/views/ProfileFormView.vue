@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
 import { api, ApiError } from "../api";
 import type {
   LoadProfile,
@@ -32,6 +33,10 @@ const constantPower = ref<number | string>(3500);
 const expression = ref("");
 const hasMaxEnergy = ref(false);
 const maxEnergyWh = ref<number | string>(1000);
+const isScenario = ref(false);
+const scenarioStart = ref("");
+const scenarioEnd = ref("");
+const scenarioEnergyKWh = ref<number | string>("");
 const validation = ref<PowerExpressionValidation | null>(null);
 const validating = ref(false);
 let validationTimer: number | undefined;
@@ -53,12 +58,15 @@ function blankProfile(): LoadProfile {
     load_controller_instance_id: "",
     template: "",
     builtin: "",
+    scenario: null,
     created_at: "",
     updated_at: "",
   };
 }
 
 const form = reactive<LoadProfile>(blankProfile());
+
+const tz = computed(() => plant.value?.time_zone ?? "UTC");
 
 const isBuiltin = computed(() => Boolean(form.builtin));
 const configSchema = computed<Record<string, any> | null>(() => {
@@ -82,14 +90,36 @@ function setFromProfile(p: LoadProfile) {
   }
   hasMaxEnergy.value = Boolean(form.max_energy);
   maxEnergyWh.value = form.max_energy?.amount_wh ?? 1000;
+  isScenario.value = Boolean(form.scenario);
+  if (form.scenario) {
+    scenarioStart.value = formatInTimeZone(
+      new Date(form.scenario.start_at),
+      tz.value,
+      "yyyy-MM-dd'T'HH:mm",
+    );
+    scenarioEnd.value = form.scenario.end_at
+      ? formatInTimeZone(new Date(form.scenario.end_at), tz.value, "yyyy-MM-dd'T'HH:mm")
+      : "";
+    scenarioEnergyKWh.value =
+      form.scenario.energy_wh !== null ? form.scenario.energy_wh / 1000 : "";
+  } else {
+    scenarioStart.value = "";
+    scenarioEnd.value = "";
+    scenarioEnergyKWh.value = "";
+  }
 }
+
+watch(isScenario, (on) => {
+  if (on && !scenarioStart.value) {
+    scenarioStart.value = formatInTimeZone(new Date(), tz.value, "yyyy-MM-dd'T'HH:mm");
+  }
+});
 
 async function load() {
   loading.value = true;
   try {
     if (editing.value) {
       const p = await api.get<LoadProfile>(`/api/load-profiles/${route.params.pid}`);
-      setFromProfile(p);
       draftPlantId.value = p.power_plant_id;
       const [plantRes, ctrl] = await Promise.all([
         api.get<PowerPlant>(`/api/power-plants/${p.power_plant_id}`),
@@ -97,6 +127,7 @@ async function load() {
       ]);
       plant.value = plantRes;
       controllers.value = ctrl;
+      setFromProfile(p);
     } else {
       draftPlantId.value = String(route.params.id ?? "");
       const [plantRes, ctrl] = await Promise.all([
@@ -187,6 +218,22 @@ async function save() {
     body.max_energy = hasMaxEnergy.value
       ? { amount_wh: Number(maxEnergyWh.value), period: "day" }
       : null;
+    if (isScenario.value) {
+      // An emptied start input becomes the zero time, so the API returns
+      // "is required" instead of the UI throwing on an invalid date.
+      body.scenario = {
+        start_at: scenarioStart.value
+          ? fromZonedTime(scenarioStart.value, tz.value).toISOString()
+          : "0001-01-01T00:00:00Z",
+        end_at: scenarioEnd.value
+          ? fromZonedTime(scenarioEnd.value, tz.value).toISOString()
+          : null,
+        energy_wh:
+          scenarioEnergyKWh.value === "" ? null : Number(scenarioEnergyKWh.value) * 1000,
+      };
+    } else {
+      body.scenario = null;
+    }
     const plantIdForSave = form.power_plant_id;
     let saved: LoadProfile;
     if (editing.value) {
@@ -364,6 +411,47 @@ function fieldError(path: string): string {
             {{ fieldError("load_controller_instance_id") }}
           </span>
         </div>
+      </div>
+    </section>
+
+    <section v-if="!isBuiltin" class="card">
+      <h2>Scenario</h2>
+      <label class="row small">
+        <input v-model="isScenario" type="checkbox" /> Run once as a scenario
+      </label>
+      <span class="help">
+        A scenario runs once, from its start until it has used its energy or reaches its end
+        time. Enable it to see the forecast with it; disable or delete it to drop it.
+      </span>
+      <span v-if="fieldError('scenario')" class="error">{{ fieldError("scenario") }}</span>
+      <div v-if="isScenario">
+        <div class="grid cols-2">
+          <div class="field">
+            <label>Starts</label>
+            <input v-model="scenarioStart" type="datetime-local" />
+            <span v-if="fieldError('scenario.start_at')" class="error">
+              {{ fieldError("scenario.start_at") }}
+            </span>
+          </div>
+          <div class="field">
+            <label>Ends at (optional)</label>
+            <input v-model="scenarioEnd" type="datetime-local" />
+            <span v-if="fieldError('scenario.end_at')" class="error">
+              {{ fieldError("scenario.end_at") }}
+            </span>
+          </div>
+          <div class="field">
+            <label>Ends after using (kWh, optional)</label>
+            <input v-model.number="scenarioEnergyKWh" type="number" step="0.1" min="0" />
+            <span v-if="fieldError('scenario.energy_wh')" class="error">
+              {{ fieldError("scenario.energy_wh") }}
+            </span>
+          </div>
+        </div>
+        <p class="hint">
+          If you copied a profile that is still enabled, disable the original while this
+          scenario runs, or both will be scheduled.
+        </p>
       </div>
     </section>
 

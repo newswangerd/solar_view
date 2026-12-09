@@ -144,6 +144,12 @@ export interface EnergyLimit {
   period: string;
 }
 
+export interface ScenarioSettings {
+  start_at: string;
+  end_at: string | null;
+  energy_wh: number | null;
+}
+
 export interface LoadProfile {
   id: string;
   power_plant_id: string;
@@ -160,6 +166,7 @@ export interface LoadProfile {
   load_controller_instance_id: string;
   template: string;
   builtin: string;
+  scenario: ScenarioSettings | null;
   created_at: string;
   updated_at: string;
 }
@@ -264,6 +271,14 @@ export interface Forecast {
   start_soc_pct: number;
   steps: ForecastStep[];
   events: ForecastEvent[];
+  scenarios?: ScenarioStatus[];
+}
+
+export interface ScenarioStatus {
+  profile_id: string;
+  delivered_wh: number;
+  finished: boolean;
+  finished_at: string | null;
 }
 
 export interface ForecastSummary {

@@ -22,6 +22,7 @@ type pluginDescription struct {
 	Title           string          `json:"title"`
 	Description     string          `json:"description"`
 	ConfigSchema    json.RawMessage `json:"config_schema"`
+	OAuth           bool            `json:"oauth"`
 	Bundled         bool            `json:"bundled"`
 	LoadError       string          `json:"load_error"`
 	LastReloadError string          `json:"last_reload_error"`
@@ -39,6 +40,7 @@ func (s *Server) listPlugins(w http.ResponseWriter, r *http.Request) {
 			Title:        p.Manifest.Title,
 			Description:  p.Manifest.Description,
 			ConfigSchema: p.Manifest.ConfigSchema,
+			OAuth:        p.Manifest.OAuth != nil,
 			Bundled:      p.Bundled,
 			LoadedAt:     p.LoadedAt,
 		}

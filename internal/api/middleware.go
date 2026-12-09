@@ -14,6 +14,8 @@ var publicAPI = map[string]bool{
 	"GET /api/session": true,
 	"POST /api/setup":  true,
 	"POST /api/login":  true,
+
+	"GET /api/oauth/callback": true,
 }
 
 type statusRecorder struct {

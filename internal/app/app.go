@@ -147,7 +147,8 @@ func Run(ctx context.Context, cfg config.Config, version string, log *slog.Logge
 	srv := &api.Server{
 		Version: version, Store: st, Auth: auth.New(st), Box: box, Registry: registry,
 		Host: host, Runner: runner, Scheduler: scheduler, Alerts: alerts, Controller: ctrl,
-		UI: ui, Log: log,
+		OAuth: oauth,
+		UI:    ui, Log: log,
 	}
 	alerts.BaseURL = srv.BaseURL
 

@@ -30,6 +30,7 @@ type Server struct {
 	Scheduler  *ingest.Scheduler
 	Alerts     *alert.Manager
 	Controller *control.Controller
+	OAuth      *plugin.OAuth
 	UI         fs.FS // built UI (embedded, or os.DirFS in dev mode)
 	Log        *slog.Logger
 
@@ -60,16 +61,20 @@ func (s *Server) BaseURL() string {
 	return s.baseURL
 }
 
-func (s *Server) recordBaseURL(r *http.Request) {
+// requestBaseURL returns the scheme and host of a request.
+func requestBaseURL(r *http.Request) string {
 	scheme := "http"
 	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
 		scheme = "https"
 	}
-	host := r.Host
-	if host == "" {
+	return scheme + "://" + r.Host
+}
+
+func (s *Server) recordBaseURL(r *http.Request) {
+	if r.Host == "" {
 		return
 	}
 	s.baseURLMu.Lock()
-	s.baseURL = scheme + "://" + host
+	s.baseURL = requestBaseURL(r)
 	s.baseURLMu.Unlock()
 }

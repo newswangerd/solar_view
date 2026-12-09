@@ -22,6 +22,13 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/plugin-instances/{id}", s.deleteInstance)
 	mux.HandleFunc("POST /api/plugin-instances/{id}/test", s.testInstance)
 
+	// OAuth (plugin instances)
+	mux.HandleFunc("GET /api/plugin-instances/{id}/oauth", s.getInstanceOAuth)
+	mux.HandleFunc("POST /api/plugin-instances/{id}/oauth/start", s.startInstanceOAuth)
+	mux.HandleFunc("POST /api/plugin-instances/{id}/oauth/complete", s.completeInstanceOAuth)
+	mux.HandleFunc("DELETE /api/plugin-instances/{id}/oauth", s.disconnectInstanceOAuth)
+	mux.HandleFunc("GET /api/oauth/callback", s.oauthCallback)
+
 	// Power plants (M4, M5, M7, M10)
 	mux.HandleFunc("GET /api/power-plants", s.listPlants)
 	mux.HandleFunc("POST /api/power-plants", s.createPlant)

@@ -57,6 +57,8 @@ func newEnv(t *testing.T) *testEnv {
 	rt := plugin.NewRuntime(log)
 	host := &plugin.Host{Registry: reg, Runtime: rt, Store: st, Box: box, Log: log}
 	reg.LoadAll(ctx)
+	oauth := plugin.NewOAuth(reg, st, box, log)
+	host.OAuth = oauth
 	alerts := alert.NewManager(st, host, log)
 	host.Alerts = alerts
 	ctrl := &control.Controller{Store: st, Host: host, Log: log}
@@ -66,7 +68,7 @@ func newEnv(t *testing.T) *testEnv {
 	srv := &Server{
 		Version: "test", Store: st, Auth: auth.New(st), Box: box, Registry: reg,
 		Host: host, Runner: runner, Scheduler: scheduler, Alerts: alerts, Controller: ctrl,
-		UI: fstest.MapFS{}, Log: log,
+		OAuth: oauth, UI: fstest.MapFS{}, Log: log,
 	}
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)

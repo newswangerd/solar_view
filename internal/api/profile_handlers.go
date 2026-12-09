@@ -162,6 +162,20 @@ func (s *Server) deleteProfile(w http.ResponseWriter, r *http.Request) {
 		s.writeInternal(w, r, err)
 		return
 	}
+	using, err := s.Store.ScenariosUsingProfile(r.Context(), p.PowerPlantID, p.ID)
+	if err != nil {
+		s.writeInternal(w, r, err)
+		return
+	}
+	if len(using) > 0 {
+		refs := make([]string, 0, len(using))
+		for _, sc := range using {
+			refs = append(refs, "scenario:"+sc.Name)
+		}
+		writeError(w, http.StatusConflict, "in_use", "load profile is used by scenarios",
+			map[string]string{"references": strings.Join(refs, ", ")})
+		return
+	}
 	if s.Controller != nil {
 		s.Controller.SwitchOff(r.Context(), p)
 	}

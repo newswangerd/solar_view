@@ -60,6 +60,13 @@ func (s *Server) routes(mux *http.ServeMux) {
 	// Alerts (M8)
 	mux.HandleFunc("GET /api/alerts", s.listAlerts)
 	mux.HandleFunc("GET /api/alerts/{id}", s.getAlert)
+
+	// Scenarios
+	mux.HandleFunc("GET /api/power-plants/{id}/scenarios", s.listScenarios)
+	mux.HandleFunc("POST /api/power-plants/{id}/scenarios", s.createScenario)
+	mux.HandleFunc("GET /api/scenarios/{id}", s.getScenario)
+	mux.HandleFunc("PUT /api/scenarios/{id}", s.updateScenario)
+	mux.HandleFunc("DELETE /api/scenarios/{id}", s.deleteScenario)
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {

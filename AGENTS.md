@@ -11,8 +11,8 @@ binary (`cmd/solarview`) with an embedded Vue 3 UI (`web/`) and embedded JavaScr
 
 | Where | What it is |
 |---|---|
-| `README.md` | What the product does (user-facing description) |
-| `docs/spec/` | **Source of truth** for how it is built. If code and spec disagree, the spec wins. Start at `docs/spec/00-overview.md`. |
+| `README.md` | Human-readable introduction for users: features, setup, bundled plugins |
+| `docs/spec/` | **Source of truth** for what the system does and how it is built. If code and spec disagree, the spec wins. Start with `docs/spec/system-overview.md`, then `docs/spec/00-overview.md`. |
 | `tickets/` | Work items. One Markdown file per ticket. See `tickets/README.md`. |
 | `CHANGELOG.md` | One entry per closed ticket, newest first |
 
@@ -65,7 +65,7 @@ Any stage can set status to `blocked` with a question in the ticket.
 | Step | Who | Does what | Commit subject |
 |---|---|---|---|
 | 1 | Human | Writes `## Request` in a new ticket | `2026-12-09.battery-temp: open` (optional) |
-| 2 | Planner (Claude) | Updates `docs/spec/` and README, writes `## Plan`, sets `planned` | `2026-12-09.battery-temp: plan` |
+| 2 | Planner (Claude) | Updates `docs/spec/` (and the README if needed), writes `## Plan`, sets `planned` | `2026-12-09.battery-temp: plan` |
 | 3 | Implementer (DeepSeek) | Implements the plan and logs progress in `## Implementation notes`, then sets `in-review` | `2026-12-09.battery-temp: <what changed>` (one or more) |
 | 4 | Reviewer (Claude) | Adds a `### Review N` section, then sets `changes-requested` or moves to step 6 | `2026-12-09.battery-temp: review N` |
 | 5 | Implementer | Addresses every review item, then sets `in-review` | `2026-12-09.battery-temp: address review N` |

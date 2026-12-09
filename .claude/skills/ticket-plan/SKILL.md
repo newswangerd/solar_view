@@ -1,6 +1,6 @@
 ---
 name: ticket-plan
-description: Plan a ticket in tickets/. Read the request, update docs/spec and the README to describe the new behaviour, and write a step-by-step implementation plan for the implementer model. Use when the user asks to plan a ticket.
+description: Plan a ticket in tickets/. Read the request, update docs/spec (and the README if needed) to describe the new behaviour, and write a step-by-step implementation plan for the implementer model. Use when the user asks to plan a ticket.
 argument-hint: <ticket id (e.g. 2026-12-09.battery-temp), slug, path, or title words>
 ---
 
@@ -37,7 +37,11 @@ that it fully specifies the new behaviour:
 - Change the relevant numbered spec files: data/schema in `02`, API in `08`, UI in `09`, and so on.
   Follow the conventions in `00-overview.md` (units in names, time formats, package rules).
 - Add the required tests, with concrete inputs and expected outputs, to `10-testing.md`.
-- Update `README.md` if the change is user-visible.
+- Update `system-overview.md` whenever the change alters concepts, models, behaviour or
+  scope described there. It must stay accurate as the starting point for every agent.
+- `README.md` is a short, human-readable introduction. Update it only when the change
+  affects something it describes: features, setup steps, options, bundled plugins or limitations.
+  Keep technical detail out of it, because that belongs in the spec.
 - Don't add "added in 2026-12-09.battery-temp" notes. The spec describes the current state, not history.
 
 ## 4. Write `## Plan` in the ticket

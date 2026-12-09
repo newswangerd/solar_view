@@ -1,14 +1,16 @@
 # Solar View Implementation Spec: Overview
 
-This spec tells you exactly how to build Solar View. `README.md` describes *what* the product
-does. These files describe *how* to build it. If this spec and the README disagree, this spec
-wins. If something is not specified here, choose the simplest option and add a `// DECISION:`
-comment explaining what you chose.
+This spec tells you exactly how to build Solar View. `system-overview.md` describes *what* the
+system does: its concepts, data flow and behaviour. The numbered files describe *how* to build
+it. If `system-overview.md` and a numbered file disagree, the numbered file wins. If
+something is not specified here, choose the simplest option and add a `// DECISION:` comment
+explaining what you chose.
 
 ## Spec files
 
 | File | Contents |
 |---|---|
+| `system-overview.md` | **Read first.** Concepts, terminology, architecture, models, forecast engine, plugins, load profiles, scope |
 | `00-overview.md` | Conventions, repository layout, dependencies, build order |
 | `01-runtime.md` | Configuration, data directory, startup and shutdown, packaging, auth, secrets |
 | `02-data.md` | Domain types, validation rules, database schema, retention |
@@ -25,7 +27,7 @@ comment explaining what you chose.
 
 - **Units in names.** Every numeric field that has a unit carries it in its name. Go:
   `CapacityW`, `CapacityWh`, `ReservePct`, `AzimuthDeg`. JSON: `capacity_w`, `capacity_wh`,
-  `reserve_pct`, `azimuth_deg`. This intentionally differs from the README's shorter names.
+  `reserve_pct`, `azimuth_deg`. This intentionally differs from the shorter names in `system-overview.md`.
 - **Power vs energy.** `W` means power and `Wh` means energy. Energy = power × hours.
 - **Time.**
   - In Go, use `time.Time` in UTC everywhere. Convert to local time only with
@@ -52,7 +54,7 @@ comment explaining what you chose.
 
 ```
 solar_view/
-├── README.md                     Product description
+├── README.md                     Human-readable introduction: features, getting started
 ├── Makefile                      build / test / dev targets (see 01-runtime.md)
 ├── go.mod, go.sum                module "solarview"
 ├── cmd/solarview/main.go         entry point: parse config, run app
@@ -84,7 +86,7 @@ solar_view/
 ├── web/                          Vue.js UI (Vite project)
 │   ├── embed.go                  package web; //go:embed all:dist
 │   └── dist/                     build output (only .gitkeep is committed)
-└── docs/spec/                    this spec
+└── docs/spec/                    this spec (start with system-overview.md)
 ```
 
 ### Package dependency rules

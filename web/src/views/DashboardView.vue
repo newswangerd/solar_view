@@ -10,6 +10,8 @@ import type {
   LoadProfileWithControl,
   PlantSummary,
   PowerPlant,
+  ScenarioSettings,
+  ScenarioStatus,
 } from "../types";
 import { fmtEnergy, fmtPct, fmtTime, fmtWatts } from "../format";
 
@@ -423,6 +425,32 @@ function profileName(id: string): string {
   return profiles.value.find((p) => p.id === id)?.name ?? id;
 }
 
+const scenarioRows = computed(() => {
+  const rows = forecast.value?.scenarios ?? [];
+  return rows.flatMap((status) => {
+    const profile = profiles.value.find((p) => p.id === status.profile_id);
+    if (!profile?.scenario) return [];
+    return [{ status, profile, scenario: profile.scenario }];
+  });
+});
+
+function scenarioTargetText(sc: ScenarioSettings): string {
+  const parts: string[] = [];
+  if (sc.energy_wh !== null) parts.push(fmtEnergy(sc.energy_wh));
+  if (sc.end_at) parts.push(`until ${fmtTime(sc.end_at, tz.value)}`);
+  return parts.join(" · ");
+}
+
+function scenarioStatusText(status: ScenarioStatus): string {
+  if (status.finished_at) {
+    return new Date(status.finished_at) < now.value
+      ? `Finished ${fmtTime(status.finished_at, tz.value)}`
+      : `Finishes ${fmtTime(status.finished_at, tz.value)}`;
+  }
+  if (status.finished) return "Finished";
+  return "Not finished within the forecast";
+}
+
 const profileRows = computed(() => {
   const ordered = [...profiles.value].sort((a, b) => b.priority - a.priority);
   return ordered;
@@ -744,9 +772,33 @@ function headerLabel(index: number): string {
         <span style="color: #e08600">blocked</span>
         <span style="color: #cf3a2e">below min SOC</span>
         <span style="color: #8b96a5">outside hours</span>
-        <span style="color: #dfe4ea">no demand / limit</span>
+        <span style="color: #dfe4ea">no demand / limit / scenario off</span>
         <span style="color: #8a4fd3">expression error</span>
       </div>
+    </section>
+
+    <section v-if="scenarioRows.length" class="card">
+      <h2>Scenarios</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Profile</th>
+            <th>Start</th>
+            <th>Target</th>
+            <th>Used</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="row in scenarioRows" :key="row.status.profile_id">
+            <td>{{ row.profile.name }}</td>
+            <td>{{ fmtTime(row.scenario.start_at, tz) }}</td>
+            <td>{{ scenarioTargetText(row.scenario) }}</td>
+            <td>{{ fmtEnergy(row.status.delivered_wh) }}</td>
+            <td>{{ scenarioStatusText(row.status) }}</td>
+          </tr>
+        </tbody>
+      </table>
     </section>
 
     <div class="grid cols-2">

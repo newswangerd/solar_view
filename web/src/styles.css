@@ -431,7 +431,9 @@ th {
   background: #8b96a5;
 }
 .schedule-cell.reason-no_demand,
-.schedule-cell.reason-energy_limit {
+.schedule-cell.reason-energy_limit,
+.schedule-cell.reason-scenario_not_started,
+.schedule-cell.reason-scenario_finished {
   background: #dfe4ea;
 }
 .schedule-cell.reason-expression_error {

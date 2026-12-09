@@ -366,3 +366,75 @@ func TestEngineScenarioLoads(t *testing.T) {
 		}
 	})
 }
+
+func TestCompare(t *testing.T) {
+	t0 := utc("2026-06-21T00:00:00Z")
+
+	baseline := model.Forecast{
+		StartSOCPct: 90,
+		Steps: []model.ForecastStep{
+			{Time: t0, StepHours: 1, StateOfChargeEndPct: 80, Profiles: map[string]model.ProfileStep{
+				"A": {Running: true, PowerW: 2000}, "B": {Running: true, PowerW: 500},
+			}},
+			{Time: t0.Add(time.Hour), StepHours: 1, StateOfChargeEndPct: 70, Profiles: map[string]model.ProfileStep{
+				"A": {Running: true, PowerW: 2000},
+			}},
+			{Time: t0.Add(2 * time.Hour), StepHours: 1, StateOfChargeEndPct: 60},
+		},
+		Events: []model.Event{{Type: model.AlertCurtailment, Time: t0, LocalDay: "2026-06-21"}},
+	}
+	scenario := model.Forecast{
+		StartSOCPct: 90,
+		Steps: []model.ForecastStep{
+			{Time: t0, StepHours: 1, StateOfChargeEndPct: 70, Profiles: map[string]model.ProfileStep{
+				"A": {Running: true, PowerW: 1000}, "B": {Running: true, PowerW: 500},
+			}},
+			{Time: t0.Add(time.Hour), StepHours: 1, StateOfChargeEndPct: 50},
+			{Time: t0.Add(2 * time.Hour), StepHours: 1, StateOfChargeEndPct: 10, UnmetW: 500},
+		},
+		Events: []model.Event{
+			{Type: model.AlertCurtailment, Time: t0, LocalDay: "2026-06-21"},
+			{Type: model.AlertBatteryEmpty, Time: t0.Add(2 * time.Hour), LocalDay: "2026-06-21"},
+		},
+	}
+
+	c := Compare(baseline, scenario)
+	if c.Baseline.MinSOCPct != 60 || c.Baseline.EndSOCPct != 60 || c.Baseline.BatteryEmptyAt != nil || c.Baseline.UnmetWh != 0 {
+		t.Fatalf("baseline = %+v", c.Baseline)
+	}
+	if c.Baseline.MinSOCTime == nil || !c.Baseline.MinSOCTime.Equal(t0.Add(3*time.Hour)) {
+		t.Fatalf("baseline min time = %v", c.Baseline.MinSOCTime)
+	}
+	if c.Scenario.MinSOCPct != 10 || c.Scenario.EndSOCPct != 10 || c.Scenario.UnmetWh != 500 {
+		t.Fatalf("scenario = %+v", c.Scenario)
+	}
+	if c.Scenario.MinSOCTime == nil || !c.Scenario.MinSOCTime.Equal(t0.Add(3*time.Hour)) {
+		t.Fatalf("scenario min time = %v", c.Scenario.MinSOCTime)
+	}
+	if c.Scenario.BatteryEmptyAt == nil || !c.Scenario.BatteryEmptyAt.Equal(t0.Add(2*time.Hour)) {
+		t.Fatalf("scenario empty at = %v", c.Scenario.BatteryEmptyAt)
+	}
+	if len(c.NewEvents) != 1 || c.NewEvents[0].Type != model.AlertBatteryEmpty {
+		t.Fatalf("new events = %+v", c.NewEvents)
+	}
+	if len(c.ProfileEnergy) != 1 {
+		t.Fatalf("profile energy = %+v", c.ProfileEnergy)
+	}
+	pe := c.ProfileEnergy[0]
+	if pe.ProfileID != "A" || pe.BaselineWh != 4000 || pe.ScenarioWh != 1000 {
+		t.Fatalf("profile energy = %+v", pe)
+	}
+}
+
+func TestCompareEmpty(t *testing.T) {
+	c := Compare(model.Forecast{StartSOCPct: 50}, model.Forecast{StartSOCPct: 50})
+	if c.Baseline.MinSOCPct != 50 || c.Baseline.EndSOCPct != 50 || c.Baseline.MinSOCTime != nil {
+		t.Fatalf("baseline = %+v", c.Baseline)
+	}
+	if c.NewEvents == nil || len(c.NewEvents) != 0 {
+		t.Fatalf("new events = %#v", c.NewEvents)
+	}
+	if c.ProfileEnergy == nil || len(c.ProfileEnergy) != 0 {
+		t.Fatalf("profile energy = %#v", c.ProfileEnergy)
+	}
+}

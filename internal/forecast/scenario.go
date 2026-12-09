@@ -2,6 +2,8 @@ package forecast
 
 import (
 	"fmt"
+	"math"
+	"sort"
 	"time"
 
 	"solarview/internal/model"
@@ -99,4 +101,98 @@ func clockMinutes(s string) (int, error) {
 		return 0, fmt.Errorf("invalid time %q", s)
 	}
 	return hh*60 + mm, nil
+}
+
+// Compare contrasts a baseline forecast with a scenario forecast.
+// See docs/spec/06-forecast.md § Scenarios › Comparison.
+func Compare(baseline, scenario model.Forecast) model.ScenarioComparison {
+	cmp := model.ScenarioComparison{
+		Baseline:      outcome(baseline),
+		Scenario:      outcome(scenario),
+		NewEvents:     []model.Event{},
+		ProfileEnergy: []model.ProfileEnergyDelta{},
+	}
+
+	keys := make(map[string]bool, len(baseline.Events))
+	for _, e := range baseline.Events {
+		keys[e.Type+"|"+e.ProfileID+"|"+e.LocalDay] = true
+	}
+	for _, e := range scenario.Events {
+		if !keys[e.Type+"|"+e.ProfileID+"|"+e.LocalDay] {
+			cmp.NewEvents = append(cmp.NewEvents, e)
+		}
+	}
+
+	baselineWh := map[string]float64{}
+	scenarioWh := map[string]float64{}
+	for _, s := range baseline.Steps {
+		for id, ps := range s.Profiles {
+			baselineWh[id] += ps.PowerW * s.StepHours
+		}
+	}
+	for _, s := range scenario.Steps {
+		for id, ps := range s.Profiles {
+			scenarioWh[id] += ps.PowerW * s.StepHours
+		}
+	}
+	ids := make(map[string]bool, len(baselineWh)+len(scenarioWh))
+	for id := range baselineWh {
+		ids[id] = true
+	}
+	for id := range scenarioWh {
+		ids[id] = true
+	}
+	for id := range ids {
+		b, s := baselineWh[id], scenarioWh[id]
+		if math.Abs(s-b) >= 1 {
+			cmp.ProfileEnergy = append(cmp.ProfileEnergy, model.ProfileEnergyDelta{
+				ProfileID: id, BaselineWh: b, ScenarioWh: s,
+			})
+		}
+	}
+	sort.Slice(cmp.ProfileEnergy, func(i, j int) bool {
+		di := cmp.ProfileEnergy[i].ScenarioWh - cmp.ProfileEnergy[i].BaselineWh
+		dj := cmp.ProfileEnergy[j].ScenarioWh - cmp.ProfileEnergy[j].BaselineWh
+		if di != dj {
+			return di < dj
+		}
+		return cmp.ProfileEnergy[i].ProfileID < cmp.ProfileEnergy[j].ProfileID
+	})
+	return cmp
+}
+
+func outcome(f model.Forecast) model.ForecastOutcome {
+	o := model.ForecastOutcome{
+		MinSOCPct: f.StartSOCPct,
+		EndSOCPct: f.StartSOCPct,
+	}
+	if len(f.Steps) > 0 {
+		best := f.Steps[0].StateOfChargeEndPct
+		var bestTime *time.Time
+		for i, s := range f.Steps {
+			if i == 0 || s.StateOfChargeEndPct < best {
+				best = s.StateOfChargeEndPct
+				end := s.Time.Add(time.Duration(s.StepHours * float64(time.Hour)))
+				bestTime = &end
+			}
+		}
+		// StartSOCPct wins only when it is strictly lower than every step end.
+		if best <= f.StartSOCPct {
+			o.MinSOCPct = best
+			o.MinSOCTime = bestTime
+		}
+		o.EndSOCPct = f.Steps[len(f.Steps)-1].StateOfChargeEndPct
+	}
+	for _, s := range f.Steps {
+		o.UnmetWh += s.UnmetW * s.StepHours
+		o.CurtailedWh += s.CurtailedW * s.StepHours
+	}
+	for i := range f.Events {
+		if f.Events[i].Type == model.AlertBatteryEmpty {
+			t := f.Events[i].Time
+			o.BatteryEmptyAt = &t
+			break
+		}
+	}
+	return o
 }

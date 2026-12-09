@@ -25,7 +25,8 @@ module.exports = {
       properties: { api_key: { type: "string", title: "API key", "x-secret": true } },
       required: [],
       additionalProperties: false
-    }
+    },
+    oauth: { /* optional, see "OAuth manifest block" below */ }
   },
   fetch(config, args) { /* ... */ return []; }
 };
@@ -41,9 +42,89 @@ module.exports = {
 | `title` | 1–100 characters |
 | `config_schema` | A JSON object with `"type": "object"` that compiles with `jsonschema.NewCompiler()` (draft 2020-12 default) |
 | Required functions | Must be present for the type (see below) and be callable |
+| `oauth` | Optional. If present, it must pass the rules in [OAuth manifest block](#oauth-manifest-block) |
 
 If any rule fails, the plugin's load error is recorded (`LoadedPlugin.Err`) and it can't be
 used.
+
+### OAuth manifest block
+
+A plugin of **any** type whose API needs OAuth 2.0 declares an `oauth` object in its manifest.
+Solar View then runs the authorization code flow (with PKCE) for each plugin instance, stores
+the tokens encrypted, refreshes them, and hands the plugin a valid access token through
+`oauth.accessToken()` (see [Host API](#host-api)). Only the authorization code grant is
+supported.
+
+```js
+oauth: {
+  authorize_url: "https://auth.example.com/oauth/authorize",  // required
+  token_url: "https://auth.example.com/oauth/token",          // required
+  scopes: ["read:inverter", "offline_access"],                // optional, default []
+  scope_separator: " ",                                       // optional, " " (default) or ","
+  client_id: "abc123",                // exactly one of client_id / client_id_field
+  // client_id_field: "client_id",    //   name of a config property the user fills in
+  client_secret: "s3cr3t",            // optional; at most one of client_secret / client_secret_field
+  // client_secret_field: "client_secret",
+  client_auth: "body",                // optional, "body" (default) or "basic"
+  pkce: true,                         // optional, default true (S256)
+  redirect_uri: "https://example.com/solarview-callback",  // optional fixed redirect URI
+  authorize_params: { prompt: "consent" }                   // optional extra authorize query params
+}
+```
+
+Go type: `model.PluginOAuth` in `internal/model/plugin.go`, the field `PluginManifest.OAuth
+*PluginOAuth` (`json:"oauth,omitempty"`). `PKCE` is a `*bool` so that a missing value can
+default to `true`. `(*PluginOAuth).ApplyDefaults()` sets `scope_separator = " "`,
+`client_auth = "body"` and `pkce = true` when they are missing or empty. It runs before
+validation.
+
+**Validation** (`plugin.ValidateOAuth(o *model.PluginOAuth, configSchema json.RawMessage,
+secretFields []string) error`, in `internal/plugin/oauth_manifest.go`). The loader calls it
+in `loadManifestAndFunctions`, after the schema compiles, whenever `manifest.OAuth != nil`.
+The first failing rule is returned as the load error, using the exact message shown:
+
+| Field | Rule | Error message |
+|---|---|---|
+| `authorize_url` | An absolute URL (`url.Parse` succeeds, scheme `http` or `https`, non-empty host), ≤ 2000 characters | `oauth.authorize_url must be an absolute http or https URL` |
+| `token_url` | Same | `oauth.token_url must be an absolute http or https URL` |
+| `redirect_uri` | Empty, or the same URL rule | `oauth.redirect_uri must be an absolute http or https URL` |
+| `client_id` / `client_id_field` | Exactly one is non-empty | `oauth must set exactly one of client_id and client_id_field` |
+| `client_id` | ≤ 500 characters | `oauth.client_id must be at most 500 characters` |
+| `client_id_field` | Names a top-level property of `config_schema` with `"type": "string"` | `oauth.client_id_field "<name>" must be a top-level string property of config_schema` |
+| `client_secret` / `client_secret_field` | Not both non-empty | `oauth must not set both client_secret and client_secret_field` |
+| `client_secret` | ≤ 500 characters | `oauth.client_secret must be at most 500 characters` |
+| `client_secret_field` | Is listed in `secretFields` (a top-level `x-secret` string property) | `oauth.client_secret_field "<name>" must be a top-level x-secret string property of config_schema` |
+| `scopes` | ≤ 50 entries | `oauth.scopes must have at most 50 entries` |
+| `scopes[i]` | Matches `^[\x21\x23-\x2B\x2D-\x5B\x5D-\x7E]+$` (RFC 6749 scope characters, without `,`) | `oauth.scopes[<i>] "<scope>" is not a valid scope` |
+| `scope_separator` | `" "` or `","` | `oauth.scope_separator must be " " or ","` |
+| `client_auth` | `"body"` or `"basic"` | `oauth.client_auth must be "body" or "basic"` |
+| `authorize_params` | No key is one of `response_type`, `client_id`, `redirect_uri`, `scope`, `state`, `code_challenge`, `code_challenge_method` | `oauth.authorize_params must not set "<key>"` |
+
+`authorize_params` values must be strings. A non-string value makes the manifest fail to
+decode (`decoding manifest: ...`), which is also a load error.
+
+**Where the client credentials come from.**
+- `client_id` / `client_secret`: literal values that the plugin author ships in the plugin
+  (a shared app registered by the author). A literal secret in a plugin file is not really
+  secret. Use it only for providers that issue secrets to installed apps.
+- `client_id_field` / `client_secret_field`: the user registers their own app with the
+  provider and types the ID and secret into the instance config. `client_secret_field` must
+  be an `x-secret` property, so it is encrypted like any other secret. `client_id_field` may
+  be a plain or an `x-secret` string property.
+- If `client_secret_field` is declared but empty in an instance's config, no secret is sent
+  (public client). Plugin authors who need a secret mark the field `required` in the schema.
+
+**The redirect (callback) URI.**
+- By default the redirect URI is `<base URL>/api/oauth/callback`, where `<base URL>` is the
+  scheme and host of the request that started the flow (see `08-api.md` § OAuth). The UI
+  shows this URI so the user can register it with the provider.
+- If the manifest sets `redirect_uri`, that exact value is used instead. This is for shared
+  client IDs whose redirect URI was registered once by the plugin author. If that URI
+  doesn't lead back to Solar View's callback, the user copies the address the provider sent
+  them to and pastes it into the instance form, which calls the `oauth/complete` endpoint.
+
+`GET /api/plugins` exposes only `oauth: true|false`. The `oauth` block itself (including a
+literal `client_secret`) is never returned by the API.
 
 ### Required functions per type
 
@@ -125,11 +206,24 @@ Install these globals before running the program:
 | `http.fetch(req)` | Synchronous HTTP. `req = { url, method = "GET", headers = {}, body = string \| object \| null, timeout_ms = 15000 }`. If `body` is an object, it's JSON-encoded and `Content-Type: application/json` is set unless already present. Returns `{ status, headers: { lowercase-name: string }, body: string }`. Reads at most 10 MiB of the response body; beyond that it throws `response too large`. Network errors throw a JS `Error` with the Go error message. It does **not** throw on non-2xx status. Only `http` and `https` URLs are allowed. |
 | `secrets.get(name)` | Returns the decrypted secret config value, or `null`. |
 | `cache.get(key)` / `cache.set(key, value, ttl_seconds)` | In-memory per-instance cache (value must be JSON-serializable; it's stored as JSON). Cleared on restart and when the plugin reloads. For tokens and similar. |
+| `oauth.accessToken()` | Returns a valid OAuth access token string for this instance. The host refreshes it first if it expires within 60 s. Throws if the plugin has no `oauth` manifest block (`this plugin does not declare oauth in its manifest`), if the instance isn't connected, or if a refresh fails (see [OAuth](#oauth-internalpluginoauthgo)). |
+| `oauth.refresh()` | Forces a refresh and returns the new access token. Call it when the API rejects a token with 401 before it was due to expire. Throws like `accessToken()`, and also when there is no refresh token. |
 | `JSON`, `Date`, `Math` | Built into goja |
 
-During **manifest loading**, the plugin runs in a runtime where `http.fetch`, `secrets.get`
-and `cache.*` all throw `not available while loading`. Plugins must not do work at the top
-level.
+During **manifest loading**, the plugin runs in a runtime where `http.fetch`, `secrets.get`,
+`cache.*` and `oauth.*` all throw `not available while loading`. Plugins must not do work at
+the top level.
+
+The host does **not** add the token to requests automatically. Plugins send it themselves,
+e.g. `headers: { Authorization: "Bearer " + oauth.accessToken() }`.
+
+**Wiring.** `CallRequest` has a field `AccessToken func(ctx context.Context, force bool)
+(string, error)`, and `hostEnv` has a matching `accessToken` field. `Host.invoke` sets it
+only when `h.OAuth != nil` and `p.Manifest.OAuth != nil`, to a closure that calls
+`h.OAuth.AccessToken(ctx, inst, force)`. The JS functions call it with the call's context
+(`env.ctx`). `accessToken()` passes `force = false` and `refresh()` passes `force = true`. If
+the field is nil, both functions throw `this plugin does not declare oauth in its manifest`.
+Go errors become JS errors with `vm.NewGoError`, like `http.fetch`.
 
 There's no `require`, `setTimeout`, filesystem or process access.
 
@@ -225,6 +319,9 @@ func (h *Host) SendAlert(ctx, inst model.PluginInstance, msg model.AlertMessage)
 func (h *Host) Test(ctx, inst model.PluginInstance, plant *model.PowerPlant) (any, error)
 ```
 
+`Host` has an `OAuth *OAuth` field (may be nil in tests). See
+[OAuth](#oauth-internalpluginoauthgo).
+
 Each helper does the following:
 1. Checks that the instance is runnable and the plugin type matches. Otherwise it returns
    `ErrInstanceNotRunnable`.
@@ -237,6 +334,169 @@ Each helper does the following:
      500 characters).
    - **Alerts:** when `consecutive_failures` reaches 3, raise a `plugin_error` alert. The
      first success afterwards resolves it.
+
+An `oauth.accessToken()` failure that the plugin doesn't catch fails the call like any other
+error. So an instance that isn't connected shows `last_error = "oauth account not connected:
+..."` and raises `plugin_error` after 3 failures.
+
+## OAuth (`internal/plugin/oauth.go`)
+
+`*plugin.OAuth` runs the authorization code flow and manages tokens for instances whose
+plugin declares an `oauth` block. `app` builds it with `plugin.NewOAuth(registry, store, box,
+log)` and assigns it to both `Host.OAuth` and `api.Server.OAuth`.
+
+```go
+type OAuth struct {
+    Registry   *Registry
+    Store      *store.Store
+    Box        *secrets.Box
+    HTTPClient *http.Client     // NewOAuth sets &http.Client{Timeout: 15 * time.Second}
+    Log        *slog.Logger
+    Now        func() time.Time // NewOAuth sets time.Now; always use .UTC()
+
+    mu      sync.Mutex
+    pending map[string]pendingAuth // keyed by state
+}
+
+type pendingAuth struct {
+    InstanceID  string
+    Verifier    string // PKCE code verifier ("" when pkce is false)
+    RedirectURI string
+    CreatedAt   time.Time
+}
+
+const PendingAuthTTL = 10 * time.Minute
+const TokenExpiryMargin = 60 * time.Second
+
+var (
+    ErrOAuthNotSupported = errors.New("plugin does not use oauth")
+    ErrOAuthNotConnected = errors.New("oauth account not connected: open the plugin instance and click Connect")
+    ErrOAuthStateInvalid = errors.New("oauth authorization expired or unknown; click Connect again")
+    ErrOAuthExchange     = errors.New("oauth token request failed")
+)
+
+// OAuthConfigError reports a missing instance config value needed to connect.
+type OAuthConfigError struct{ Field, Message string } // Error(): "oauth: <Field> <Message>"
+
+func NewOAuth(reg *Registry, st *store.Store, box *secrets.Box, log *slog.Logger) *OAuth
+func (o *OAuth) RedirectURI(p *LoadedPlugin, baseURL string) string
+func (o *OAuth) Begin(ctx context.Context, inst model.PluginInstance, baseURL string) (authorizeURL string, err error)
+func (o *OAuth) Complete(ctx context.Context, wantInstanceID, state, code string) (instanceID string, err error)
+func (o *OAuth) Cancel(state string) (instanceID string)
+func (o *OAuth) AccessToken(ctx context.Context, inst model.PluginInstance, force bool) (string, error)
+func (o *OAuth) Status(ctx context.Context, inst model.PluginInstance, baseURL string) (model.OAuthStatus, error)
+func (o *OAuth) Disconnect(ctx context.Context, instanceID string) error
+```
+
+Every method that takes an instance first looks up `p := o.Registry.Get(inst.PluginName)`.
+If `!p.Usable()` or `p.Manifest.OAuth == nil`, it returns `ErrOAuthNotSupported`.
+`Disconnect`, `Cancel` and `RedirectURI` don't do this check.
+
+**Resolving the client.** The helper `clientCredentials(p, inst) (id, secret string, err error)`
+calls `o.Box.SplitConfig(inst.Config, p.SecretFields)`:
+- `id` is `oauth.client_id` if set. Otherwise it is the value of `client_id_field`, taken
+  from the secrets map if present, or else from `config[field]` when that is a string.
+- `secret` is `oauth.client_secret` if set. Otherwise it is `secrets[client_secret_field]`
+  (`""` if missing or not declared).
+- If `id` is empty, it returns `&OAuthConfigError{Field: client_id_field, Message: "is required to connect"}`.
+
+**`RedirectURI`** returns `oauth.redirect_uri` if set. Otherwise it returns
+`strings.TrimSuffix(baseURL, "/") + "/api/oauth/callback"`.
+
+**`Begin`**
+1. Resolve the client (above).
+2. `state` = 32 bytes from `crypto/rand`, encoded with `base64.RawURLEncoding`. If PKCE is
+   on, `verifier` = another 32 random bytes, encoded the same way (43 characters).
+3. Under `o.mu`, delete pending entries older than `PendingAuthTTL`, then store
+   `pending[state] = {inst.ID, verifier, RedirectURI(p, baseURL), now}`.
+4. Build the URL. Parse `authorize_url` and keep its existing query. Set every
+   `authorize_params` entry, then `response_type=code`, `client_id`, `redirect_uri` and
+   `state`. Set `scope` = `strings.Join(scopes, scope_separator)`, but only when there are
+   scopes. When PKCE is on, also set `code_challenge` = `base64.RawURLEncoding(sha256(verifier))`
+   and `code_challenge_method=S256`. Encode with `url.Values.Encode()`.
+
+**`Complete`**
+1. Under `o.mu`, look up `pending[state]`:
+   - Missing → `ErrOAuthStateInvalid`.
+   - Older than `PendingAuthTTL` → delete it, then `ErrOAuthStateInvalid`.
+   - `wantInstanceID != ""` and it differs from the entry's instance → `ErrOAuthStateInvalid`,
+     and **keep** the entry.
+   - Otherwise delete it, because states are single-use.
+2. Load the instance with `o.Store.GetPluginInstance` and check that the plugin supports
+   OAuth. From here on, return the entry's instance ID together with any error.
+3. Token request (below) with `grant_type=authorization_code`, `code`, `redirect_uri` (the
+   pending entry's value), and `code_verifier` if PKCE is on.
+4. Save the token with `ConnectedAt = RefreshedAt = now`. Log `oauth connected` at info with
+   `instance_id` and `plugin`.
+
+**`Cancel`** deletes `pending[state]` and returns its instance ID, or `""` if there was none.
+
+**Token request** (helper used by `Complete` and refresh):
+- Client authentication:
+  - If `client_auth == "basic"` and `secret != ""`, send the header `Authorization: Basic
+    base64(url.QueryEscape(id) + ":" + url.QueryEscape(secret))` (RFC 6749 §2.3.1).
+  - Otherwise put `client_id` in the form, and `client_secret` too when `secret != ""`.
+- `POST token_url` with headers `Content-Type: application/x-www-form-urlencoded` and
+  `Accept: application/json`, using `o.HTTPClient` and the caller's `ctx`. Read at most
+  1 MiB of the response.
+- Parse the body as JSON. If that fails, parse it with `url.ParseQuery`, because some
+  providers answer form-encoded. Fields: `access_token`, `refresh_token`, `token_type`,
+  `scope`, `expires_in`, `error` and `error_description`. `expires_in` may be a JSON number
+  or a numeric string.
+- Errors:
+  - A network error, a non-2xx status, a non-empty `error`, or a missing `access_token` is
+    returned wrapped as `fmt.Errorf("%w: ...", ErrOAuthExchange)`.
+  - The message is `oauth token request failed: token endpoint returned <status>:
+    <error> (<error_description>)`, with the parts that are missing left out.
+  - If there is no `access_token`, the message is `oauth token request failed: response has
+    no access_token`.
+  - The `error` code is kept, so refresh can detect `invalid_grant`: use the unexported type
+    `tokenError{Status int; Code, Description string}`, wrapped so that both `errors.Is(err,
+    ErrOAuthExchange)` and `errors.As(err, *tokenError)` work.
+  - Never put the client secret, the code or any token in an error or a log line.
+- `ExpiresAt` = `now + expires_in` seconds when `expires_in > 0`, otherwise `nil`, meaning
+  the token never expires.
+
+**Storage.**
+- The token is stored with `o.Store.SaveOAuthToken`, using `store.OAuthToken` (`02-data.md`).
+- `TokenEnc` = `o.Box.Encrypt(json.Marshal(tokenData{AccessToken, RefreshToken, TokenType}))`,
+  with JSON names `access_token`, `refresh_token` and `token_type`.
+- `Scope` is the response's `scope`. If that is empty, it is the requested scopes joined
+  with `scope_separator`.
+
+**`AccessToken`**
+1. Check support. Get the token with `Store.GetOAuthToken`. If there is none, return
+   `ErrOAuthNotConnected`. Decrypt `TokenEnc`.
+2. If `!force` and (`ExpiresAt == nil` or `now + TokenExpiryMargin < ExpiresAt`), return
+   the stored access token.
+3. If the refresh token is empty, return `fmt.Errorf("%w (the provider gave no refresh
+   token)", ErrOAuthNotConnected)`. Keep the stored row.
+4. Refresh with a token request: `grant_type=refresh_token`, `refresh_token`. On success:
+   - Keep the old refresh token, `token_type` and `scope` when the response leaves them empty.
+   - Recompute `ExpiresAt`, set `RefreshedAt = now`, and keep `ConnectedAt`.
+   - Save, then return the new access token.
+5. If the refresh fails with `tokenError.Code == "invalid_grant"`:
+   - Delete the stored token (`Store.DeleteOAuthToken`).
+   - Log `oauth refresh token rejected` at warn with `instance_id`.
+   - Return `fmt.Errorf("%w (refresh token rejected)", ErrOAuthNotConnected)`.
+6. Any other refresh failure returns the error and keeps the stored token, so a temporary
+   outage doesn't disconnect the instance.
+
+Refreshes don't need their own lock. `AccessToken` is only called from inside plugin calls,
+and `Runtime.Call` already serializes calls per instance.
+
+**`Status`** returns `model.OAuthStatus`:
+- `connected`: a token row exists.
+- `scope`, `expires_at`, `connected_at` and `refreshed_at` come from the row, or are
+  empty/null when there is none.
+- `redirect_uri` = `RedirectURI(p, baseURL)`.
+- `manual_redirect` = `oauth.redirect_uri != ""`.
+
+**`Disconnect`** deletes the stored token. It returns nil if there was none. The token is not
+revoked at the provider.
+
+Pending authorizations live only in memory. A restart in the middle of a flow makes the
+callback fail with `ErrOAuthStateInvalid`, and the user clicks Connect again.
 
 ## Bundled plugins (exact behaviour)
 

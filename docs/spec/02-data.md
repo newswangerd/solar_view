@@ -178,6 +178,43 @@ may have at most **one** enabled profile whose built-in has kind `base_load`. Ot
 
   An instance runs only when `enabled && disabled_reason == ""`.
 
+## OAuth tokens and status
+
+An instance whose plugin declares an `oauth` manifest block (`03-plugins.md`) may have **one**
+stored OAuth token. Tokens aren't part of `PluginInstance` and aren't affected by config
+updates. They are removed by Disconnect, by a rejected refresh (`invalid_grant`), or by
+deleting the instance (cascade).
+
+**Store type** (`internal/store`, next to `ControlState`; the store never sees plaintext
+tokens):
+
+```go
+type OAuthToken struct {
+    PluginInstanceID string
+    TokenEnc         string     // secrets.Box ciphertext of {"access_token","refresh_token","token_type"}
+    Scope            string
+    ExpiresAt        *time.Time // nil = no expiry reported
+    ConnectedAt      time.Time  // authorization code exchanged
+    RefreshedAt      time.Time  // last exchange or refresh
+}
+
+func (s *Store) GetOAuthToken(ctx context.Context, instanceID string) (OAuthToken, bool, error)
+func (s *Store) SaveOAuthToken(ctx context.Context, t OAuthToken) error   // upsert by plugin_instance_id, all columns
+func (s *Store) DeleteOAuthToken(ctx context.Context, instanceID string) error // nil when no row exists
+```
+
+**API status** (`model.OAuthStatus` in `internal/model/plugin.go`):
+
+```json
+{ "connected": true, "scope": "read:inverter offline_access",
+  "expires_at": "2026-12-09T15:00:00Z", "connected_at": "2026-12-09T14:00:00Z",
+  "refreshed_at": "2026-12-09T14:00:00Z",
+  "redirect_uri": "https://solar.example.com/api/oauth/callback", "manual_redirect": false }
+```
+
+`expires_at`, `connected_at` and `refreshed_at` are `*time.Time` (null when not connected or
+when there is no expiry).
+
 ## Snapshots and weather
 
 See `internal/model/snapshot.go` and `internal/model/weather.go`.
@@ -238,6 +275,7 @@ All database access goes through **GORM** (`gorm.io/gorm`) with the pure-Go
 | `users` | The single user's password hash | auth |
 | `sessions` | Login sessions | auth |
 | `plugin_instances` | Configured plugin instances | api, plugin reconciliation |
+| `plugin_oauth_tokens` | Encrypted OAuth token per plugin instance (cascade-deleted with the instance) | plugin OAuth |
 | `power_plants` | Plant config (`config_json`) + calibration factor | api, calibration |
 | `load_profiles` | Profile config + priority | api |
 | `inverter_snapshots` | Raw readings per inverter instance | ingest |
@@ -263,6 +301,7 @@ All database access goes through **GORM** (`gorm.io/gorm`) with the pure-Go
 | `profile_state_log` | 90 days |
 | `alerts` with `state = 'resolved'` and their deliveries | 90 days by `resolved_at` |
 | `sessions` | Delete when expired |
+| `plugin_oauth_tokens` | Until disconnected or the instance is deleted (no time-based retention) |
 
 Delete in batches of 10,000 rows until `RowsAffected == 0`. With GORM:
 

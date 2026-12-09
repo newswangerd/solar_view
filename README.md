@@ -50,7 +50,9 @@ washing machine cycle) is allowed to finish, and it never delays a load today be
 looks sunnier. That keeps its decisions predictable and easy to understand.
 
 Inverters, weather services, load switches and alert channels are all **plugins**: small
-JavaScript files that you can add or edit without restarting the app.
+JavaScript files that you can add or edit without restarting the app. Plugins for cloud
+services that use OAuth sign-in get a **Connect** button: Solar View handles the sign-in and
+keeps the access tokens refreshed and encrypted.
 
 | Bundled plugin | Type | What it's for |
 |---|---|---|

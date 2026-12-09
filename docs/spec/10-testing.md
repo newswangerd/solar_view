@@ -40,6 +40,13 @@ a database use `store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))`.
 - Every store method gets a round-trip test: write a model value, read it back, compare.
   Include zero-value updates (e.g. `enabled` true → false) to catch GORM's
   `Updates(struct)` skipping zero values.
+- OAuth tokens:
+  - `SaveOAuthToken` then `GetOAuthToken` round-trips every field, including
+    `ExpiresAt` both set and nil.
+  - A second save for the same instance overwrites it: there's one row, with the new values.
+  - `ExpiresAt` set → nil persists as nil.
+  - `DeleteOAuthToken` removes the row, and calling it again returns nil.
+  - `DeletePluginInstance` cascades to the token row.
 
 ## profile/builtin (exists in the boilerplate)
 
@@ -142,6 +149,101 @@ chosen so `tCell = 25`, so PV W = POA. Use `step_minutes = 60` and `horizon_hour
   - `webhook-alert` sends the expected body.
   - `http-switch` calls `on_url`/`off_url`.
 
+### OAuth (`internal/plugin/oauth_manifest_test.go`, `oauth_test.go`)
+
+The base manifest for these tests is an inverter plugin with this `config_schema`:
+`{type:"object", properties:{client_id:{type:"string"}, client_secret:{type:"string","x-secret":true}, port:{type:"integer"}}}`.
+The base `oauth` block is `{authorize_url:"https://auth.test/authorize", token_url:<server>/token, client_id:"cid"}`.
+Use a fake clock (`o.Now`) fixed at `2026-12-09T12:00:00Z` and an `httptest.Server` as the
+token endpoint. The server records each request's form and headers.
+
+**`ValidateOAuth`** (table-driven; base block with `ApplyDefaults()` applied, one change per row):
+
+| Change | Expected error |
+|---|---|
+| none | `nil` |
+| `client_id_field:"client_id"` added (both set) | `oauth must set exactly one of client_id and client_id_field` |
+| `client_id:""` (neither set) | same |
+| `client_id:""`, `client_id_field:"port"` | `oauth.client_id_field "port" must be a top-level string property of config_schema` |
+| `client_secret_field:"client_id"` | `oauth.client_secret_field "client_id" must be a top-level x-secret string property of config_schema` |
+| `client_secret:"x"`, `client_secret_field:"client_secret"` | `oauth must not set both client_secret and client_secret_field` |
+| `authorize_url:"ftp://auth.test/a"` | `oauth.authorize_url must be an absolute http or https URL` |
+| `token_url:"/token"` | `oauth.token_url must be an absolute http or https URL` |
+| `redirect_uri:"not a url"` | `oauth.redirect_uri must be an absolute http or https URL` |
+| `scopes:["read write"]` | `oauth.scopes[0] "read write" is not a valid scope` |
+| `scope_separator:";"` | `oauth.scope_separator must be " " or ","` |
+| `client_auth:"header"` | `oauth.client_auth must be "body" or "basic"` |
+| `authorize_params:{state:"x"}` | `oauth.authorize_params must not set "state"` |
+
+**Loading:**
+- A plugin whose block has both `client_id` and `client_id_field` gets a load error
+  (`LoadedPlugin.Err`) containing `exactly one of client_id`.
+- A valid minimal block loads with `ScopeSeparator == " "`, `ClientAuth == "body"` and
+  `*PKCE == true`.
+
+**`Begin`** (instance with an empty config, `baseURL = "http://sv.local:8080/"`):
+- With `authorize_url:"https://auth.test/authorize?tenant=x"` and `scopes:["a","b"]`, the
+  returned URL has host `auth.test` and these query values:
+  - `tenant=x`, `response_type=code`, `client_id=cid`, `scope="a b"`
+  - `redirect_uri=http://sv.local:8080/api/oauth/callback`
+  - `state` 43 characters long
+  - `code_challenge_method=S256`, and `code_challenge` equal to
+    `base64.RawURLEncoding(sha256(pending[state].Verifier))`
+- With `scope_separator:","`, the scope is `"a,b"`.
+- With `pkce:false`, there's no `code_challenge` and no `code_challenge_method`.
+- With no scopes, there's no `scope` parameter.
+- With `redirect_uri:"https://example.com/cb"`, the URL's `redirect_uri` is
+  `https://example.com/cb`.
+- With `client_id:""`, `client_id_field:"client_id"` and an empty config, it returns
+  `*OAuthConfigError` with `Field == "client_id"`.
+
+**`Complete`.** The token server answers `{"access_token":"at1","refresh_token":"rt1","expires_in":3600,"token_type":"Bearer"}`
+unless a row says otherwise.
+- Body auth with `client_secret:"cs"`: the server sees the form `grant_type=authorization_code`,
+  `code=abc`, `redirect_uri=http://sv.local:8080/api/oauth/callback`, `client_id=cid`,
+  `client_secret=cs`, and `code_verifier` matching the challenge. `Complete` returns the
+  instance ID. `GetOAuthToken` then has:
+  - `ExpiresAt = 2026-12-09T13:00:00Z`
+  - `ConnectedAt = RefreshedAt = 2026-12-09T12:00:00Z`
+  - a `TokenEnc` that doesn't contain `at1` or `rt1`
+- `client_auth:"basic"`: the header is `Authorization: Basic base64("cid:cs")` and the form
+  has no `client_secret`.
+- Using the same state twice: the second call returns `ErrOAuthStateInvalid`.
+- Advancing the clock by 11 minutes after `Begin` gives `ErrOAuthStateInvalid`.
+- With `wantInstanceID = "other"`: `ErrOAuthStateInvalid`. A following call with the right
+  ID succeeds, because the entry was kept.
+- The server answers 400 `{"error":"invalid_request","error_description":"bad code"}`:
+  `errors.Is(err, ErrOAuthExchange)`, the message is exactly `oauth token request failed:
+  token endpoint returned 400: invalid_request (bad code)`, and no token is stored.
+- The server answers `Content-Type: application/x-www-form-urlencoded` with the body
+  `access_token=at2&token_type=bearer`: the token is stored with `ExpiresAt == nil`.
+
+**`AccessToken`** (token saved first through `Complete`):
+- No token → `errors.Is(err, ErrOAuthNotConnected)`.
+- Expires in 1 h → returns `at1` without any request to the server.
+- Clock moved to 30 s before expiry → it refreshes. The server sees
+  `grant_type=refresh_token`, `refresh_token=rt1` and answers
+  `{"access_token":"at2","expires_in":3600}`. The call returns `at2`. The stored refresh
+  token is still `rt1` (check by calling `force=true` and inspecting the form).
+  `ConnectedAt` is unchanged and `RefreshedAt` equals the clock.
+- `force=true` with a valid token → it refreshes.
+- The refresh gets 400 `{"error":"invalid_grant"}` → `errors.Is(err, ErrOAuthNotConnected)`
+  and `GetOAuthToken` reports no row.
+- The refresh gets 500 → `errors.Is(err, ErrOAuthExchange)` and the row is still there.
+- The token response had no `refresh_token` and the token is expired →
+  `ErrOAuthNotConnected`, and the row is still there.
+
+**Host API:**
+- `Runtime.Call` with `AccessToken` stubbed to return `"tok"` (`force=false`) and
+  `"tok-forced"` (`force=true`). JS `test` returns `[oauth.accessToken(), oauth.refresh()]`,
+  so the result is `["tok","tok-forced"]`.
+- The same call with `AccessToken == nil` gives an error containing `this plugin does not
+  declare oauth in its manifest`.
+- A plugin that calls `oauth.accessToken()` at the top level gets a load error containing
+  `not available while loading`.
+- `Host.Test` on a connected OAuth inverter plugin whose `test` returns
+  `oauth.accessToken()` returns `"at1"`.
+
 ## alerts (M8)
 
 Use a fake `Sender` interface in place of the plugin host.
@@ -167,3 +269,44 @@ Use `httptest.NewServer` with the full handler and a temp store.
   `"__unchanged__"` keeps the value (verify by decrypting from the store).
 - **Profile order:** the endpoint rejects lists with missing or extra IDs. The resulting
   priorities match the order.
+- **OAuth** (`internal/api/oauth_test.go`). Setup:
+  - Write a test plugin `oauth-test` (type `inverter`) into `e.srv.Registry.Dir` and call
+    `Registry.Load`. Its schema is `client_id` (string) and `client_secret` (string,
+    `x-secret`). Its block is `client_id_field:"client_id"`,
+    `client_secret_field:"client_secret"`, `authorize_url:"https://auth.test/authorize"`,
+    and `token_url` = an `httptest` server that answers `{"access_token":"at1","refresh_token":"rt1","expires_in":3600}`
+    when `code=good`, and 400 `{"error":"invalid_grant"}` otherwise.
+  - Callback requests use a client with **no cookies** and `CheckRedirect` returning
+    `http.ErrUseLastResponse`.
+  - `GET /api/plugins` → `oauth: true` for `oauth-test` and `false` for `open-meteo`. The
+    body doesn't contain `auth.test`.
+  - Instance with `{client_id:"cid", client_secret:"cs"}`:
+    1. `GET …/oauth` → `connected: false`, `redirect_uri = <server URL>/api/oauth/callback`,
+       `manual_redirect: false`.
+    2. `POST …/oauth/start` → an `authorize_url` with `client_id=cid`. Read `state` from it.
+    3. `GET /api/oauth/callback?state=<state>&code=good` (no cookie) → 303 with `Location:
+       /plugins/instances/<id>?oauth=connected`.
+    4. `GET …/oauth` → `connected: true`, with `expires_at` set.
+    5. `DELETE …/oauth` → 204, and the status is `connected: false` again. A second
+       `DELETE` → 204.
+  - Instance with an empty `client_id` → `start` returns 400 `validation_failed` with
+    `fields.client_id = "is required to connect"`.
+  - Callback with `state=unknown&code=good` → 303 whose `Location` starts with
+    `/plugins/instances?oauth=error&message=`.
+  - After `start`, callback with `state=<state>&error=access_denied` → 303 to
+    `/plugins/instances/<id>?oauth=error&message=authorization+failed%3A+access_denied`.
+    Repeating the callback with `state=<state>&code=good` → 303 to `/plugins/instances?oauth=error…`,
+    because the state was consumed.
+  - Callback with `code=bad` and a valid state → 303 to
+    `/plugins/instances/<id>?oauth=error&message=…`. The message contains `invalid_grant`.
+  - A second plugin `oauth-fixed` is the same plus `redirect_uri:"https://example.com/cb"`:
+    - status → `manual_redirect: true`, `redirect_uri: "https://example.com/cb"`.
+    - After `start`, `POST …/oauth/complete {"redirect_url":"https://example.com/cb?code=good&state=<state>"}`
+      → 200 with `connected: true`.
+    - `{"redirect_url":"https://example.com/cb?code=x"}` → 400 with `fields.redirect_url =
+      "must contain the code and state parameters"`.
+    - `{"redirect_url":"https://example.com/cb?error=access_denied&state=s"}` → 400 with
+      `fields.redirect_url = "the provider returned an error: access_denied"`.
+  - `GET …/oauth` for an `open-meteo` instance → 400 `bad_request`.
+  - `GET …/oauth` for an unknown ID → 404.
+  - Without a session: `POST …/oauth/start` → 401, and `GET /api/oauth/callback` → not 401.

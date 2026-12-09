@@ -53,7 +53,7 @@
 
 | Method & path | Body | Response |
 |---|---|---|
-| `GET /api/plugins` | – | `[{name, version, type, title, description, config_schema, bundled, load_error, last_reload_error, loaded_at}]` |
+| `GET /api/plugins` | – | `[{name, version, type, title, description, config_schema, oauth, bundled, load_error, last_reload_error, loaded_at}]`. `oauth` is `true` when the manifest has an `oauth` block. The block itself is never returned. |
 | `GET /api/plugin-instances?type=` | – | `[PluginInstance]` with secrets masked |
 | `POST /api/plugin-instances` | `{plugin_name, name, config, enabled}` | 201 `PluginInstance` |
 | `GET /api/plugin-instances/{id}` | – | `PluginInstance` |
@@ -76,6 +76,64 @@
 3. Validate against `config_schema`. Errors go into `fields` keyed by JSON pointer.
 4. Encrypt secrets and save.
 5. Call `scheduler.Reload()`.
+
+### OAuth
+
+The flow itself is specified in `03-plugins.md` § OAuth. Handlers live in
+`internal/api/oauth_handlers.go` and use `Server.OAuth` (`*plugin.OAuth`).
+
+**Base URL.** `requestBaseURL(r *http.Request) string` (in `server.go`) returns
+`scheme + "://" + r.Host`. The scheme is `https` when `r.TLS != nil` or `X-Forwarded-Proto:
+https` is present, and `http` otherwise. `recordBaseURL` reuses it. Endpoints that need a
+redirect URI pass `requestBaseURL(r)` to `plugin.OAuth`.
+
+| Method & path | Body | Response |
+|---|---|---|
+| `GET /api/plugin-instances/{id}/oauth` | – | `model.OAuthStatus` (`02-data.md`) |
+| `POST /api/plugin-instances/{id}/oauth/start` | none (ignored) | `{"authorize_url": "..."}` |
+| `POST /api/plugin-instances/{id}/oauth/complete` | `{"redirect_url": "..."}` | `model.OAuthStatus` |
+| `DELETE /api/plugin-instances/{id}/oauth` | – | 204 (idempotent, also allowed when the plugin no longer uses OAuth) |
+| `GET /api/oauth/callback?state=&code=&error=&error_description=` | – | 303 redirect into the UI (below). **Public**: no session required. |
+
+**Errors for the instance endpoints:**
+- Unknown instance → 404 `not_found`.
+- `plugin.ErrOAuthNotSupported` (plugin missing, failed to load, or has no `oauth` block) →
+  400 `bad_request` with message `plugin does not use oauth`. `DELETE` skips this check.
+- `start`: `*plugin.OAuthConfigError` → 400 `validation_failed` with message `OAuth client is
+  not configured` and `fields[<Field>] = <Message>` (e.g. `fields.client_id = "is required to
+  connect"`). The instance doesn't have to be enabled to connect.
+- `complete`, in this order:
+  1. `redirect_url` doesn't parse with `url.Parse`, or is empty → 400 `validation_failed`,
+     `fields.redirect_url = "must be a URL"`.
+  2. Its query has `error` → call `OAuth.Cancel(state)`, then 400 `validation_failed`,
+     `fields.redirect_url = "the provider returned an error: <error>"`. Append `":
+     <error_description>"` when present.
+  3. `code` or `state` is missing → 400 `validation_failed`, `fields.redirect_url = "must
+     contain the code and state parameters"`.
+  4. `OAuth.Complete(ctx, id, state, code)` returns `ErrOAuthStateInvalid` → 400
+     `validation_failed`, `fields.redirect_url = "this authorization expired or belongs to
+     another instance; click Connect again"`.
+  5. It returns an error matching `ErrOAuthExchange` → 400 `validation_failed`,
+     `fields.redirect_url = err.Error()`.
+  6. Any other error → 500.
+
+**Callback** (`GET /api/oauth/callback`). This is the browser returning from the provider,
+so it answers with `303 See Other` redirects, never JSON. Let `msg` be the error text,
+truncated to 300 characters and escaped with `url.QueryEscape`.
+- `error` present → `id := OAuth.Cancel(state)`, `msg = "authorization failed: <error>"`
+  (append `": <error_description>"` when present).
+- Otherwise, `state` or `code` empty → `id := ""`, `msg = "the provider did not return an
+  authorization code"`.
+- Otherwise `id, err := OAuth.Complete(ctx, "", state, code)`. If it fails, `msg =
+  err.Error()`.
+- Redirect to:
+  - success: `/plugins/instances/<id>?oauth=connected`
+  - failure with a known `id`: `/plugins/instances/<id>?oauth=error&message=<msg>`
+  - failure without an `id`: `/plugins/instances?oauth=error&message=<msg>`
+- Log failures at warn with `instance_id` (when known) and the error.
+
+The callback is safe without a session because `state` is a single-use 256-bit secret that
+expires after 10 minutes and is only created by an authenticated `start`.
 
 ### Power plants
 

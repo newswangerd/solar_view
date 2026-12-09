@@ -401,10 +401,35 @@ plugins:
 - `http.fetch(request)`: synchronous HTTP requests.
 - `secrets.get(name)`: read secrets (e.g. API keys) from the plugin's configuration.
   Secrets are encrypted at rest and never returned to the UI after being saved.
+- `oauth.accessToken()` / `oauth.refresh()`: get a valid OAuth access token for the plugin
+  instance (see [OAuth](#oauth)).
 - `log.info / log.warn / log.error`: write to the application log.
 
 Plugins have no filesystem access. Each plugin call runs with a timeout (default 30 seconds)
 and is interrupted if it exceeds it.
+
+### OAuth
+
+Some cloud APIs require OAuth 2.0 instead of an API key. A plugin of any type can declare an
+`oauth` block in its manifest. The block gives the provider's authorize and token URLs, the
+scopes, and the client ID and optional client secret. The plugin author can hard-code these
+(a shared app) or point at config fields that the user fills in (their own app). Optionally,
+the block also sets a fixed redirect (callback) URI.
+
+Solar View handles the whole flow per plugin instance, using the authorization code grant
+with PKCE:
+
+1. The user clicks **Connect** on the instance.
+2. Solar View sends them to the provider's consent page.
+3. The provider redirects back to `<solarview>/api/oauth/callback`, or to the plugin's fixed
+   redirect URI, in which case the user pastes the address they landed on into the UI.
+4. Solar View exchanges the code for tokens and stores them encrypted.
+5. Solar View refreshes the access token before it expires.
+
+Plugins call `oauth.accessToken()` and add the token to their own requests. An instance that
+isn't connected, or whose refresh token was rejected, fails its calls with "oauth account not
+connected" until the user connects again. The device-code and client-credentials grants
+aren't supported.
 
 ### Inverter Plugin
 
@@ -552,7 +577,7 @@ it replaces the learned base load for the power plant. More built-ins will be ad
 - Raw Power Plant Snapshots are kept for 90 days and hourly aggregates are kept indefinitely.
 - Weather forecasts are kept with their `issued_at` time so forecast accuracy can be measured
   against observations.
-- Plugin secrets are encrypted at rest.
+- Plugin secrets and OAuth tokens are encrypted at rest.
 - Alerts and their state (active, resolved, last sent) are stored so de-duplication survives
   restarts.
 - All data (database, plugin directory, encryption key) lives under a single configurable
@@ -615,7 +640,8 @@ The following views need to be supported:
 - Create, edit and delete a power plant, including its arrays, battery and inverter settings
 - Browse a list of power plants
 - Browse installed plugins, including load errors and disabled instances
-- Configure plugin instances (inverter, weather, load controller and alert) for a power plant
+- Configure plugin instances (inverter, weather, load controller and alert) for a power plant,
+  and connect instances of OAuth plugins to the user's account at the provider
 - Configure alert rules for a power plant
 - View active and past alerts
 - Add, edit, reorder (priority) and delete load profiles for a power plant

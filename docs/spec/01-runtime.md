@@ -42,8 +42,9 @@ unreadable.
    `synchronous=NORMAL` in the DSN. It then runs AutoMigrate and any pending explicit
    migrations (`02-data.md` § Database).
 4. Install or update bundled plugins: `plugin.InstallBundled(bundledFS, pluginDir, backupDir)`.
-5. Load all plugins: `registry.LoadAll(ctx)`. Load errors are recorded in the registry, not
-   returned.
+5. Build the runtime, the host and `plugin.NewOAuth(registry, store, box, log)`. Assign the
+   OAuth manager to `host.OAuth` (and later to `api.Server.OAuth`). Then load all plugins with
+   `registry.LoadAll(ctx)`. Load errors are recorded in the registry, not returned.
 6. Reconcile plugin instances with loaded plugins (see `03-plugins.md` § Instance
    reconciliation).
 7. Start the plugin directory watcher.
@@ -106,8 +107,8 @@ Solar View is single-user.
   - Each authenticated request whose session expires in under 15 days extends it to
     now + 30 days.
 - **Middleware.**
-  - Requests to `/api/*`, except `GET /api/health`, `GET /api/session`, `POST /api/setup`
-    and `POST /api/login`, need a valid session. Otherwise return 401
+  - Requests to `/api/*`, except `GET /api/health`, `GET /api/session`, `POST /api/setup`,
+    `POST /api/login` and `GET /api/oauth/callback`, need a valid session. Otherwise return 401
     `{"error":{"code":"unauthorized","message":"login required"}}`.
   - Non-API paths (the SPA) never require auth; the UI redirects to the login page itself.
 - **CSRF.** Requests with a method other than GET or HEAD to `/api/*` must have the header
@@ -139,3 +140,6 @@ Solar View is single-user.
 - **Plugins.** The `config` object passed to plugin functions has all secret properties
   **removed**. Plugins read them with `secrets.get("<property name>")` (see
   `03-plugins.md`).
+- **OAuth tokens.** Access and refresh tokens are encrypted with the same `Box`, as one
+  ciphertext per instance in `plugin_oauth_tokens.token_enc` (`02-data.md`). They are never
+  returned by the API or written to logs.

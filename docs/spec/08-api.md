@@ -102,7 +102,9 @@ redirect URI pass `requestBaseURL(r)` to `plugin.OAuth`.
 - `start`: `*plugin.OAuthConfigError` → 400 `validation_failed` with message `OAuth client is
   not configured` and `fields[<Field>] = <Message>` (e.g. `fields.client_id = "is required to
   connect"`). The instance doesn't have to be enabled to connect.
-- `complete`, in this order:
+- `complete`, in this order. Every 400 `validation_failed` here uses the message `invalid
+  redirect URL`. Like the other instance endpoints, `plugin.ErrOAuthNotSupported` (checked
+  up front, or returned by `Complete`) gives 400 `bad_request`.
   1. `redirect_url` doesn't parse with `url.Parse`, or is empty → 400 `validation_failed`,
      `fields.redirect_url = "must be a URL"`.
   2. Its query has `error` → call `OAuth.Cancel(state)`, then 400 `validation_failed`,

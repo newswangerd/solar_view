@@ -67,6 +67,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/scenarios/{id}", s.getScenario)
 	mux.HandleFunc("PUT /api/scenarios/{id}", s.updateScenario)
 	mux.HandleFunc("DELETE /api/scenarios/{id}", s.deleteScenario)
+	mux.HandleFunc("POST /api/scenarios/{id}/simulate", s.simulateScenario)
+	mux.HandleFunc("POST /api/scenarios/{id}/activate", s.activateScenario)
+	mux.HandleFunc("POST /api/scenarios/{id}/deactivate", s.deactivateScenario)
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {

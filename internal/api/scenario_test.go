@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"solarview/internal/model"
 )
@@ -181,5 +183,160 @@ func TestProfileDeleteInUseByScenario(t *testing.T) {
 	}
 	if _, err := e.srv.Store.GetProfile(context.Background(), ev.ID); err != nil {
 		t.Fatalf("profile was deleted: %v", err)
+	}
+}
+
+func seedSnapshotAndWeather(t *testing.T, e *testEnv, plantID string) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	t0 := now.Truncate(time.Hour)
+	if err := e.srv.Store.UpsertPlantSnapshot(ctx, model.PlantSnapshot{
+		PowerPlantID: plantID, Timestamp: now.Add(-time.Minute), StateOfChargePct: 80,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	weather := make([]model.WeatherSnapshot, 0, 48)
+	for i := 0; i < 48; i++ {
+		start := t0.Add(time.Duration(i-1) * time.Hour)
+		weather = append(weather, model.WeatherSnapshot{
+			PowerPlantID: plantID, Kind: model.WeatherKindForecast, Source: "test",
+			IssuedAt: t0.Add(-2 * time.Hour), PeriodStart: start, PeriodEnd: start.Add(time.Hour),
+			Values: model.WeatherValues{},
+		})
+	}
+	if err := e.srv.Store.UpsertWeatherSnapshots(ctx, weather); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestScenarioSimulateAndActivate(t *testing.T) {
+	e, _, ev, _ := scenarioTestEnv(t)
+	evScenario := func(name string) model.Scenario {
+		return model.Scenario{Name: name, Loads: []model.ScenarioLoad{
+			{Kind: model.ScenarioLoadProfile, Name: "EV", Day: 0, Start: "14:00", ProfileID: ev.ID, EnergyWh: f64p(5000)},
+		}}
+	}
+	res, raw := e.do("POST", "/api/power-plants/plant-1/scenarios", evScenario("EV full"))
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create = %d %s", res.StatusCode, raw)
+	}
+	var sc model.Scenario
+	if err := json.Unmarshal([]byte(raw), &sc); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/scenarios/" + sc.ID
+
+	res, raw = e.do("POST", path+"/simulate", nil)
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("simulate without snapshot = %d %s", res.StatusCode, raw)
+	}
+	if code, _ := errorFields(t, raw); code != "no_data" {
+		t.Fatalf("simulate without snapshot code = %q", code)
+	}
+
+	seedSnapshotAndWeather(t, e, "plant-1")
+
+	res, raw = e.do("POST", path+"/simulate", nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("simulate = %d %s", res.StatusCode, raw)
+	}
+	var sim model.ScenarioSimulation
+	if err := json.Unmarshal([]byte(raw), &sim); err != nil {
+		t.Fatal(err)
+	}
+	if len(sim.Scenario.Scenarios) != 1 {
+		t.Fatalf("scenario results = %+v", sim.Scenario.Scenarios)
+	}
+	if sim.Baseline.Scenarios == nil || len(sim.Baseline.Scenarios) != 0 {
+		t.Fatalf("baseline results = %#v", sim.Baseline.Scenarios)
+	}
+	if sim.Comparison.NewEvents == nil {
+		t.Fatal("new_events is null")
+	}
+
+	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format("2006-01-02")
+	for _, day := range []string{yesterday, "2026-02-30"} {
+		res, raw = e.do("POST", path+"/simulate", map[string]string{"start_day": day})
+		if res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("start_day %q = %d %s", day, res.StatusCode, raw)
+		}
+		if _, fields := errorFields(t, raw); fields["start_day"] == "" {
+			t.Fatalf("start_day %q fields = %v", day, fields)
+		}
+	}
+
+	res, raw = e.do("POST", path+"/activate", nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("activate = %d %s", res.StatusCode, raw)
+	}
+	var activated model.Scenario
+	if err := json.Unmarshal([]byte(raw), &activated); err != nil {
+		t.Fatal(err)
+	}
+	today := time.Now().UTC().Format("2006-01-02")
+	if activated.Activation == nil || activated.Activation.StartDay != today {
+		t.Fatalf("activation = %+v, want start day %s", activated.Activation, today)
+	}
+
+	res, _ = e.do("POST", path+"/activate", nil)
+	if res.StatusCode != http.StatusConflict {
+		t.Fatalf("second activate = %d", res.StatusCode)
+	}
+	res, _ = e.do("PUT", path, evScenario("EV full"))
+	if res.StatusCode != http.StatusConflict {
+		t.Fatalf("update while active = %d", res.StatusCode)
+	}
+	res, _ = e.do("POST", path+"/simulate", nil)
+	if res.StatusCode != http.StatusConflict {
+		t.Fatalf("simulate while active = %d", res.StatusCode)
+	}
+
+	res, raw = e.do("POST", "/api/power-plants/plant-1/scenarios", evScenario("EV backup"))
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create second = %d %s", res.StatusCode, raw)
+	}
+	var second model.Scenario
+	if err := json.Unmarshal([]byte(raw), &second); err != nil {
+		t.Fatal(err)
+	}
+	res, raw = e.do("POST", "/api/scenarios/"+second.ID+"/activate", nil)
+	if res.StatusCode != http.StatusConflict {
+		t.Fatalf("conflicting activate = %d %s", res.StatusCode, raw)
+	}
+	if code, _ := errorFields(t, raw); code != "conflict" {
+		t.Fatalf("conflict code = %q", code)
+	}
+	var errBody struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal([]byte(raw), &errBody)
+	if !strings.Contains(errBody.Error.Message, "EV") || !strings.Contains(errBody.Error.Message, "EV full") {
+		t.Fatalf("conflict message = %q", errBody.Error.Message)
+	}
+
+	res, raw = e.do("POST", path+"/deactivate", nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("deactivate = %d %s", res.StatusCode, raw)
+	}
+	var deactivated model.Scenario
+	_ = json.Unmarshal([]byte(raw), &deactivated)
+	if deactivated.Activation != nil {
+		t.Fatalf("deactivate returned activation = %+v", deactivated.Activation)
+	}
+	res, _ = e.do("POST", path+"/deactivate", nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("second deactivate = %d", res.StatusCode)
+	}
+
+	res, _ = e.do("DELETE", "/api/scenarios/"+second.ID, nil)
+	if res.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete = %d", res.StatusCode)
+	}
+	res, _ = e.do("GET", "/api/scenarios/"+second.ID, nil)
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("get deleted = %d", res.StatusCode)
 	}
 }

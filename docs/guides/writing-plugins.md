@@ -17,6 +17,7 @@ Solar View, see the [README](../../README.md) instead.
 - [Where plugins live](#where-plugins-live)
 - [The manifest](#the-manifest)
 - [Configuration and secrets](#configuration-and-secrets)
+- [Signing in with OAuth](#signing-in-with-oauth)
 - [What a plugin can use (the host API)](#what-a-plugin-can-use-the-host-api)
 - [Inverter plugins](#inverter-plugins)
 - [Weather plugins](#weather-plugins)
@@ -198,6 +199,130 @@ const port = config.port != null ? config.port : 502;
 existing settings (for example, you add a new required field), that instance is disabled and
 flagged in the UI until someone edits and saves it.
 
+## Signing in with OAuth
+
+Some APIs don't use an API key. The user signs in to the provider, the provider sends them
+back to Solar View, and your plugin receives an access token. Add an `oauth` block to your
+manifest and Solar View does the whole flow for you: it opens the provider's consent page,
+catches the redirect, encrypts the tokens, and refreshes them before they expire.
+
+Use OAuth only when the provider expects a user to approve access. If the API gives the user a
+plain API key, keep using an `"x-secret": true` setting and `secrets.get` — that's simpler.
+
+### The manifest block
+
+```js
+module.exports = {
+  manifest: {
+    name: "my-inverter",
+    version: "1.0.0",
+    type: "inverter",
+    title: "My inverter",
+    config_schema: {
+      type: "object",
+      properties: {
+        client_id:     { type: "string", title: "Client ID" },
+        client_secret: { type: "string", title: "Client secret", "x-secret": true }
+      },
+      required: ["client_id", "client_secret"]
+    },
+    oauth: {
+      authorize_url: "https://auth.example.com/oauth/authorize",
+      token_url: "https://auth.example.com/oauth/token",
+      scopes: ["read:inverter", "offline_access"],
+      client_id_field: "client_id",
+      client_secret_field: "client_secret"
+    }
+  },
+  fetch(config, args) { /* ... */ }
+};
+```
+
+All fields:
+
+| Field | Meaning | Default |
+|---|---|---|
+| `authorize_url` | The provider's consent page. Required. | – |
+| `token_url` | The provider's token endpoint. Required. | – |
+| `scopes` | List of scopes to request. | `[]` |
+| `scope_separator` | `" "` or `","`, how scopes are joined. | `" "` |
+| `client_id` | App ID you ship in the plugin. Use **either** this or `client_id_field`. | – |
+| `client_id_field` | Name of a config setting that holds the user's own app ID. | – |
+| `client_secret` | App secret you ship in the plugin. | – |
+| `client_secret_field` | Name of an `x-secret` config setting with the user's app secret. | – |
+| `client_auth` | `"body"` or `"basic"`, how the client ID and secret are sent to the token endpoint. | `"body"` |
+| `pkce` | Use PKCE (S256). Leave this on. | `true` |
+| `redirect_uri` | A fixed redirect address, if you registered one for a shared app. | – |
+| `authorize_params` | Extra query parameters for the consent page, e.g. `{ prompt: "consent" }`. | `{}` |
+
+Only the authorization code flow is supported. Don't set both a literal and a setting for the
+client ID, and don't set both `client_secret` and `client_secret_field`.
+
+### A shared app or the user's own app
+
+A plugin can ship one app that every Solar View user signs in through (`client_id`, and
+sometimes `client_secret`), or each user can register their own app with the provider and type
+the ID and secret into the instance settings (`client_id_field`, `client_secret_field`).
+
+A literal `client_secret` in your plugin file is **not** a secret: anyone with the file can read
+it. Only ship one when the provider hands out secrets for installed apps. When users make their
+own app, mark the secret field `"x-secret": true` so Solar View encrypts it.
+
+### The redirect URI
+
+By default Solar View uses
+
+```
+<your Solar View address>/api/oauth/callback
+```
+
+and shows it in the instance form. Ask the user to register that exact address as the app's
+redirect (callback) URL. Solar View takes the scheme and host from the browser request, so it
+also works behind a reverse proxy.
+
+If you have a shared app whose redirect address was registered once and points somewhere else,
+set `redirect_uri` in the manifest. The provider will then send the user to that address, which
+may not reach Solar View; the form lets the user paste the full address they landed on, and
+Solar View picks the code out of it.
+
+### Using the token
+
+Call `oauth.accessToken()` when you make a request. Solar View refreshes it first if it expires
+within a minute:
+
+```js
+fetch(config, args) {
+  let token = oauth.accessToken();
+  let res = http.fetch({
+    url: "https://api.example.com/v1/status",
+    headers: { Authorization: "Bearer " + token }
+  });
+  if (res.status === 401) {
+    // The provider rejected a token that had not expired yet: refresh and retry once.
+    token = oauth.refresh();
+    res = http.fetch({
+      url: "https://api.example.com/v1/status",
+      headers: { Authorization: "Bearer " + token }
+    });
+  }
+  // ...
+}
+```
+
+Tokens live in the plugin instance, encrypted, and are never written to logs. Don't keep them
+in `cache`; ask for them every time with `oauth.accessToken()`.
+
+Both functions throw if the user hasn't connected the account yet or if a refresh fails. If you
+let that error escape, the instance shows "oauth account not connected: open the plugin instance
+and click Connect" and stops working until the user connects it again.
+
+### What the user sees
+
+The instance form gets an **Account connection** section with a Connect button and the redirect
+URI to register. Clicking Connect saves the form, sends the browser to the provider's consent
+page, and comes back to Solar View. The section then shows Connected until the user clicks
+Disconnect.
+
 ## What a plugin can use (the host API)
 
 Plugins run in a sandboxed JavaScript engine ([goja](https://github.com/dop251/goja)). You can
@@ -209,6 +334,8 @@ browser or Node.js APIs. These globals are available:
 | `http.fetch(request)` | Makes an HTTP request and **waits for the answer** (it is synchronous, not a promise). |
 | `secrets.get(name)` | Returns the value of a secret setting, or `null` |
 | `cache.get(key)`, `cache.set(key, value, ttl_seconds)` | A small in-memory store for this instance, e.g. for login tokens |
+| `oauth.accessToken()` | Returns a valid access token for the connected account, refreshing it if it expires within a minute |
+| `oauth.refresh()` | Forces a refresh and returns the new access token; call it after a `401` |
 | `console.log/info/warn/error(...)`, `log.info/warn/error(...)` | Writes to the Solar View log, tagged with the plugin and instance |
 | `JSON`, `Date`, `Math`, and the rest of standard JavaScript | As usual |
 
@@ -570,6 +697,7 @@ one, it won't be overwritten either. A separate name is clearer.)
 - [ ] Functions are synchronous; failures `throw new Error("clear message")`
 - [ ] HTTP status codes are checked (`http.fetch` doesn't throw on 4xx/5xx)
 - [ ] Passwords and keys are `"x-secret": true` and read with `secrets.get`
+- [ ] OAuth plugins send `"Bearer " + oauth.accessToken()` and never store tokens in `cache` or logs
 - [ ] Optional settings have fallbacks in code
 - [ ] Power in **W**, energy in **Wh**, temperature in **°C**, SOC in **%**, timestamps in **UTC**
 - [ ] Battery power: **positive = discharging**

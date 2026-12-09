@@ -8,6 +8,8 @@ import PlantFormView from "./views/PlantFormView.vue";
 import DashboardView from "./views/DashboardView.vue";
 import ProfilesView from "./views/ProfilesView.vue";
 import ProfileFormView from "./views/ProfileFormView.vue";
+import ScenariosView from "./views/ScenariosView.vue";
+import ScenarioFormView from "./views/ScenarioFormView.vue";
 import HistoryView from "./views/HistoryView.vue";
 import AccuracyView from "./views/AccuracyView.vue";
 import PlantAlertsView from "./views/PlantAlertsView.vue";
@@ -32,6 +34,9 @@ const router = createRouter({
     { path: "/plants/:id/accuracy", component: AccuracyView },
     { path: "/plants/:id/alerts", component: PlantAlertsView },
     { path: "/profiles/:pid/edit", component: ProfileFormView },
+    { path: "/plants/:id/scenarios", component: ScenariosView },
+    { path: "/plants/:id/scenarios/new", component: ScenarioFormView },
+    { path: "/scenarios/:sid/edit", component: ScenarioFormView },
     { path: "/plugins", component: PluginsView },
     { path: "/plugins/instances", component: InstancesView },
     { path: "/plugins/instances/new", component: InstanceFormView },

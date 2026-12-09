@@ -236,6 +236,7 @@ export interface ForecastStep {
   base_load_w: number;
   idle_w: number;
   profile_load_w: number;
+  scenario_load_w?: number;
   load_power_w: number;
   battery_power_w: number;
   unmet_w: number;
@@ -264,6 +265,78 @@ export interface Forecast {
   start_soc_pct: number;
   steps: ForecastStep[];
   events: ForecastEvent[];
+  scenarios?: ScenarioLoadResult[];
+}
+
+export interface ScenarioActivation {
+  start_day: string;
+  activated_at: string;
+}
+
+export type ScenarioLoadKind = "fixed" | "profile";
+
+export interface ScenarioLoad {
+  kind: ScenarioLoadKind;
+  name: string;
+  day: number;
+  start: string;
+  end: string;
+  power_w: number | null;
+  energy_wh: number | null;
+  profile_id: string;
+}
+
+export interface Scenario {
+  id: string;
+  power_plant_id: string;
+  name: string;
+  loads: ScenarioLoad[];
+  activation: ScenarioActivation | null;
+  finished_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScenarioLoadResult {
+  scenario_id: string;
+  load_index: number;
+  name: string;
+  kind: ScenarioLoadKind;
+  profile_id: string;
+  start_time: string;
+  end_time: string | null;
+  energy_wh: number;
+  delivered_wh: number;
+  completed: boolean;
+}
+
+export interface ForecastOutcome {
+  min_soc_pct: number;
+  min_soc_time: string | null;
+  end_soc_pct: number;
+  battery_empty_at: string | null;
+  unmet_wh: number;
+  curtailed_wh: number;
+}
+
+export interface ProfileEnergyDelta {
+  profile_id: string;
+  baseline_wh: number;
+  scenario_wh: number;
+}
+
+export interface ScenarioComparison {
+  baseline: ForecastOutcome;
+  scenario: ForecastOutcome;
+  new_events: ForecastEvent[];
+  profile_energy: ProfileEnergyDelta[];
+}
+
+export interface ScenarioSimulation {
+  start_day: string;
+  baseline: Forecast;
+  scenario: Forecast;
+  comparison: ScenarioComparison;
 }
 
 export interface ForecastSummary {

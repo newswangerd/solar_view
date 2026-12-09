@@ -43,9 +43,24 @@ type pluginInstanceRecord struct {
 	LastSuccessAt       *int64
 	CreatedAt           int64 `gorm:"not null;autoCreateTime:milli"`
 	UpdatedAt           int64 `gorm:"not null;autoUpdateTime:milli"`
+
+	// Child, declared only so AutoMigrate creates the ON DELETE CASCADE
+	// constraint.
+	OAuthToken *pluginOAuthTokenRecord `gorm:"foreignKey:PluginInstanceID;constraint:OnDelete:CASCADE"`
 }
 
 func (pluginInstanceRecord) TableName() string { return "plugin_instances" }
+
+type pluginOAuthTokenRecord struct {
+	PluginInstanceID string `gorm:"primaryKey"`
+	TokenEnc         string `gorm:"not null"`
+	Scope            string `gorm:"not null;default:''"`
+	ExpiresAt        *int64
+	ConnectedAt      int64 `gorm:"not null"`
+	RefreshedAt      int64 `gorm:"not null"`
+}
+
+func (pluginOAuthTokenRecord) TableName() string { return "plugin_oauth_tokens" }
 
 type powerPlantRecord struct {
 	ID                string  `gorm:"primaryKey"`
@@ -217,6 +232,7 @@ var allRecords = []any{
 	&userRecord{},
 	&sessionRecord{},
 	&pluginInstanceRecord{},
+	&pluginOAuthTokenRecord{},
 	&powerPlantRecord{},
 	&loadProfileRecord{},
 	&inverterSnapshotRecord{},

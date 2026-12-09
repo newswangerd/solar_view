@@ -387,6 +387,63 @@ func (s *Store) InstanceReferences(ctx context.Context, id string) ([]string, er
 }
 
 // ---------------------------------------------------------------------------
+// OAuth tokens
+// ---------------------------------------------------------------------------
+
+// OAuthToken is one row of plugin_oauth_tokens. TokenEnc is ciphertext
+// produced by secrets.Box; the store never sees a plaintext token.
+type OAuthToken struct {
+	PluginInstanceID string
+	TokenEnc         string
+	Scope            string
+	ExpiresAt        *time.Time // nil = no expiry reported
+	ConnectedAt      time.Time
+	RefreshedAt      time.Time
+}
+
+// GetOAuthToken returns an instance's token. found is false when none exists.
+func (s *Store) GetOAuthToken(ctx context.Context, instanceID string) (OAuthToken, bool, error) {
+	var recs []pluginOAuthTokenRecord
+	if err := s.db.WithContext(ctx).Where("plugin_instance_id = ?", instanceID).Find(&recs).Error; err != nil {
+		return OAuthToken{}, false, err
+	}
+	if len(recs) == 0 {
+		return OAuthToken{}, false, nil
+	}
+	r := recs[0]
+	return OAuthToken{
+		PluginInstanceID: r.PluginInstanceID,
+		TokenEnc:         r.TokenEnc,
+		Scope:            r.Scope,
+		ExpiresAt:        fromMSPtr(r.ExpiresAt),
+		ConnectedAt:      fromMS(r.ConnectedAt),
+		RefreshedAt:      fromMS(r.RefreshedAt),
+	}, true, nil
+}
+
+// SaveOAuthToken upserts an instance's token, writing every column.
+func (s *Store) SaveOAuthToken(ctx context.Context, t OAuthToken) error {
+	rec := pluginOAuthTokenRecord{
+		PluginInstanceID: t.PluginInstanceID,
+		TokenEnc:         t.TokenEnc,
+		Scope:            t.Scope,
+		ExpiresAt:        msPtr(t.ExpiresAt),
+		ConnectedAt:      ms(t.ConnectedAt),
+		RefreshedAt:      ms(t.RefreshedAt),
+	}
+	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "plugin_instance_id"}},
+		UpdateAll: true,
+	}).Create(&rec).Error
+}
+
+// DeleteOAuthToken removes an instance's token. It is nil when no row exists.
+func (s *Store) DeleteOAuthToken(ctx context.Context, instanceID string) error {
+	return s.db.WithContext(ctx).Where("plugin_instance_id = ?", instanceID).
+		Delete(&pluginOAuthTokenRecord{}).Error
+}
+
+// ---------------------------------------------------------------------------
 // Power plants and load profiles (M4)
 // ---------------------------------------------------------------------------
 

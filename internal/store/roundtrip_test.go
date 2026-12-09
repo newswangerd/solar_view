@@ -638,3 +638,90 @@ func TestRetention(t *testing.T) {
 		t.Fatalf("deliveries = %d, want 0", n)
 	}
 }
+
+func TestOAuthTokenRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if err := s.CreatePluginInstance(ctx, model.PluginInstance{
+		ID: "i1", PluginName: "p", Type: "inverter", Name: "I", Config: []byte(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Date(2026, 12, 9, 13, 0, 0, 0, time.UTC)
+	connected := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	refreshed := connected.Add(30 * time.Minute)
+	if err := s.SaveOAuthToken(ctx, OAuthToken{
+		PluginInstanceID: "i1", TokenEnc: "enc1", Scope: "a b",
+		ExpiresAt: &expires, ConnectedAt: connected, RefreshedAt: refreshed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := s.GetOAuthToken(ctx, "i1")
+	if err != nil || !ok {
+		t.Fatalf("get = %v, %v", ok, err)
+	}
+	if got.TokenEnc != "enc1" || got.Scope != "a b" {
+		t.Fatalf("got %+v", got)
+	}
+	if got.ExpiresAt == nil || !got.ExpiresAt.Equal(expires) {
+		t.Fatalf("expires = %v", got.ExpiresAt)
+	}
+	if !got.ConnectedAt.Equal(connected) || !got.RefreshedAt.Equal(refreshed) {
+		t.Fatalf("times = %v %v", got.ConnectedAt, got.RefreshedAt)
+	}
+
+	// A second save overwrites the row, and a nil ExpiresAt is stored as nil.
+	connected2 := connected.Add(time.Hour)
+	if err := s.SaveOAuthToken(ctx, OAuthToken{
+		PluginInstanceID: "i1", TokenEnc: "enc2", Scope: "",
+		ConnectedAt: connected2, RefreshedAt: connected2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got2, ok, err := s.GetOAuthToken(ctx, "i1")
+	if err != nil || !ok {
+		t.Fatalf("get after overwrite = %v, %v", ok, err)
+	}
+	if got2.TokenEnc != "enc2" || got2.Scope != "" || got2.ExpiresAt != nil {
+		t.Fatalf("after overwrite = %+v", got2)
+	}
+	var n int64
+	if err := s.DB().Model(&pluginOAuthTokenRecord{}).Count(&n).Error; err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("rows = %d, want 1", n)
+	}
+
+	if err := s.DeleteOAuthToken(ctx, "i1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.GetOAuthToken(ctx, "i1"); err != nil || ok {
+		t.Fatalf("after delete = %v, %v", ok, err)
+	}
+	if err := s.DeleteOAuthToken(ctx, "i1"); err != nil {
+		t.Fatalf("second delete = %v", err)
+	}
+}
+
+func TestOAuthTokenCascade(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if err := s.CreatePluginInstance(ctx, model.PluginInstance{
+		ID: "i1", PluginName: "p", Type: "inverter", Name: "I", Config: []byte(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if err := s.SaveOAuthToken(ctx, OAuthToken{
+		PluginInstanceID: "i1", TokenEnc: "enc", ConnectedAt: now, RefreshedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeletePluginInstance(ctx, "i1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.GetOAuthToken(ctx, "i1"); err != nil || ok {
+		t.Fatalf("after cascade = %v, %v; want no row (foreign keys / cascade not working)", ok, err)
+	}
+}

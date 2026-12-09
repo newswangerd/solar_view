@@ -32,21 +32,25 @@ type BuiltinProfile struct {
 	Mandatory bool
 }
 
+// ScenarioDoneToleranceWh is how close to its target a scenario profile counts as done.
+const ScenarioDoneToleranceWh = 0.5
+
 // Input is everything the engine needs. The engine does no I/O.
 type Input struct {
-	Plant           model.PowerPlant
-	Profiles        []model.LoadProfile           // enabled only, priority descending
-	Powers          map[string]*profile.PowerExpr // by profile ID, regular (non-built-in) profiles
-	Builtins        map[string]BuiltinProfile     // by profile ID, only for built-in profiles
-	Start           time.Time                     // t0, already truncated to the step
-	StartSOC        float64
-	Weather         []model.WeatherSnapshot    // sorted by PeriodStart
-	BaseLoad        [24]float64                // by local hour
-	InitialProfiles map[string]ProfileInit     // by profile ID
-	InitialSnow     map[string]solar.SnowState // by array ID
-	Calibration     float64
-	GeneratedAt     time.Time
-	Stale           bool
+	Plant               model.PowerPlant
+	Profiles            []model.LoadProfile           // enabled only, priority descending
+	Powers              map[string]*profile.PowerExpr // by profile ID, regular (non-built-in) profiles
+	Builtins            map[string]BuiltinProfile     // by profile ID, only for built-in profiles
+	ScenarioDeliveredWh map[string]float64            // by profile ID; energy used in [start_at, t0)
+	Start               time.Time                     // t0, already truncated to the step
+	StartSOC            float64
+	Weather             []model.WeatherSnapshot    // sorted by PeriodStart
+	BaseLoad            [24]float64                // by local hour
+	InitialProfiles     map[string]ProfileInit     // by profile ID
+	InitialSnow         map[string]solar.SnowState // by array ID
+	Calibration         float64
+	GeneratedAt         time.Time
+	Stale               bool
 }
 
 // Run simulates the plant over the forecast horizon.
@@ -59,6 +63,7 @@ func Run(in Input) model.Forecast {
 		StartSOCPct:  in.StartSOC,
 		Steps:        []model.ForecastStep{},
 		Events:       []model.Event{},
+		Scenarios:    []model.ScenarioStatus{},
 	}
 	// DEFENSIVE: every caller passes these maps, but a nil map would panic on
 	// write, so make sure they exist.
@@ -122,6 +127,13 @@ func Run(in Input) model.Forecast {
 	curtailedByDay := map[string]float64{}
 	pvByDay := map[string]float64{}
 	firstCurtail := map[string]time.Time{}
+
+	scen := make(map[string]*scenarioState, len(in.Profiles))
+	for _, p := range in.Profiles {
+		if p.Scenario != nil {
+			scen[p.ID] = &scenarioState{deliveredWh: in.ScenarioDeliveredWh[p.ID]}
+		}
+	}
 
 	for i := 0; i < n; i++ {
 		start := in.Start.Add(time.Duration(i) * step)
@@ -256,6 +268,39 @@ func Run(in Input) model.Forecast {
 			base = in.BaseLoad[local.Hour()]
 		}
 
+		// Scenario phase, computed once per scenario profile per step.
+		scenPhase := make(map[string]string, len(scen))
+		for _, p := range in.Profiles {
+			s := p.Scenario
+			if s == nil {
+				continue
+			}
+			st := scen[p.ID]
+			startAt := s.StartAt.UTC()
+			switch {
+			case s.EnergyWh != nil && st.deliveredWh >= *s.EnergyWh-ScenarioDoneToleranceWh:
+				scenPhase[p.ID] = "finished"
+			case s.EndAt != nil && !start.Before(s.EndAt.UTC()):
+				scenPhase[p.ID] = "finished"
+			case !start.Add(step).After(startAt):
+				scenPhase[p.ID] = "not_started"
+			default:
+				scenPhase[p.ID] = "active"
+			}
+		}
+		fraction := func(p model.LoadProfile) float64 {
+			s := p.Scenario
+			if s == nil {
+				return 1
+			}
+			var end *time.Time
+			if s.EndAt != nil {
+				e := s.EndAt.UTC()
+				end = &e
+			}
+			return overlapHours(start, start.Add(step), s.StartAt.UTC(), end) / dt
+		}
+
 		type demandResult struct {
 			w   float64
 			err error
@@ -277,12 +322,24 @@ func Run(in Input) model.Forecast {
 			} else {
 				err = errors.New("power expression is not compiled")
 			}
-			if err == nil && p.MaxEnergy != nil {
-				remain := p.MaxEnergy.AmountWh - st.EnergyTodayWh
-				if remain < 0 {
-					remain = 0
+			if err == nil {
+				if p.Scenario != nil {
+					wW *= fraction(p)
 				}
-				wW = math.Min(wW, remain/dt)
+				if p.MaxEnergy != nil {
+					remain := p.MaxEnergy.AmountWh - st.EnergyTodayWh
+					if remain < 0 {
+						remain = 0
+					}
+					wW = math.Min(wW, remain/dt)
+				}
+				if p.Scenario != nil && p.Scenario.EnergyWh != nil {
+					remain := *p.Scenario.EnergyWh - scen[p.ID].deliveredWh
+					if remain < 0 {
+						remain = 0
+					}
+					wW = math.Min(wW, remain/dt)
+				}
 			}
 			demandCache[p.ID] = demandResult{w: wW, err: err}
 			return wW, err
@@ -302,6 +359,26 @@ func Run(in Input) model.Forecast {
 		}
 
 		decided := map[string]bool{}
+		// Pass -1: scenario profiles outside their run.
+		for _, p := range in.Profiles {
+			if p.Scenario == nil {
+				continue
+			}
+			ph := scenPhase[p.ID]
+			if ph == "active" {
+				continue
+			}
+			reason := model.ReasonScenarioNotStarted
+			if ph == "finished" {
+				reason = model.ReasonScenarioFinished
+			}
+			decisions[p.ID] = model.ProfileStep{
+				Reason:        reason,
+				EnergyTodayWh: states[p.ID].EnergyTodayWh,
+			}
+			decided[p.ID] = true
+		}
+
 		// Pass 0: mandatory load built-ins.
 		for _, p := range in.Profiles {
 			b, ok := in.Builtins[p.ID]
@@ -457,6 +534,16 @@ func Run(in Input) model.Forecast {
 			st.LastPowerW = d.PowerW
 			d.EnergyTodayWh = st.EnergyTodayWh
 			decisions[p.ID] = d
+
+			if p.Scenario != nil && scenPhase[p.ID] == "active" && d.Running {
+				ss := scen[p.ID]
+				ss.deliveredWh += d.PowerW * dt
+				if p.Scenario.EnergyWh != nil &&
+					ss.deliveredWh >= *p.Scenario.EnergyWh-ScenarioDoneToleranceWh && ss.completedAt == nil {
+					t := start.Add(step).UTC()
+					ss.completedAt = &t
+				}
+			}
 		}
 
 		isEmpty := unmetW > 1 || (net < 0 && socEnd <= battery.ReservePct+0.1)
@@ -532,7 +619,58 @@ func Run(in Input) model.Forecast {
 	}
 
 	f.Events = events.sorted()
+
+	forecastEnd := in.Start
+	if len(f.Steps) > 0 {
+		forecastEnd = f.Steps[len(f.Steps)-1].Time.Add(step)
+	}
+	for _, p := range in.Profiles {
+		if p.Scenario == nil {
+			continue
+		}
+		ss := scen[p.ID]
+		status := model.ScenarioStatus{ProfileID: p.ID, DeliveredWh: ss.deliveredWh}
+		energyDone := p.Scenario.EnergyWh != nil &&
+			ss.deliveredWh >= *p.Scenario.EnergyWh-ScenarioDoneToleranceWh
+		timeDone := p.Scenario.EndAt != nil && !p.Scenario.EndAt.After(forecastEnd)
+		status.Finished = energyDone || timeDone
+		var finishedAt *time.Time
+		if ss.completedAt != nil {
+			finishedAt = ss.completedAt
+		}
+		if timeDone {
+			e := p.Scenario.EndAt.UTC()
+			if finishedAt == nil || e.Before(*finishedAt) {
+				finishedAt = &e
+			}
+		}
+		status.FinishedAt = finishedAt
+		f.Scenarios = append(f.Scenarios, status)
+	}
 	return f
+}
+
+// scenarioState tracks a scenario profile's progress during one forecast.
+type scenarioState struct {
+	deliveredWh float64
+	completedAt *time.Time
+}
+
+// overlapHours is how many hours of [aStart, aEnd) fall inside [bStart, bEnd).
+// A nil bEnd means no end.
+func overlapHours(aStart, aEnd, bStart time.Time, bEnd *time.Time) float64 {
+	s := aStart
+	if bStart.After(s) {
+		s = bStart
+	}
+	e := aEnd
+	if bEnd != nil && bEnd.Before(e) {
+		e = *bEnd
+	}
+	if !e.After(s) {
+		return 0
+	}
+	return e.Sub(s).Hours()
 }
 
 type profileState struct {

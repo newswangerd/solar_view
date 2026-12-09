@@ -108,6 +108,8 @@ func (s *Server) completeInstanceOAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := s.OAuth.Complete(r.Context(), inst.ID, state, code); err != nil {
 		switch {
+		case errors.Is(err, plugin.ErrOAuthNotSupported):
+			writeError(w, http.StatusBadRequest, "bad_request", "plugin does not use oauth", nil)
 		case errors.Is(err, plugin.ErrOAuthStateInvalid):
 			writeValidation(w, "invalid redirect URL", map[string]string{
 				"redirect_url": "this authorization expired or belongs to another instance; click Connect again",

@@ -5,15 +5,14 @@ import "time"
 // Forecast is the output of the forecast engine for one plant.
 // See docs/spec/06-forecast.md.
 type Forecast struct {
-	PowerPlantID    string               `json:"power_plant_id"`
-	GeneratedAt     time.Time            `json:"generated_at"`
-	WeatherIssuedAt *time.Time           `json:"weather_issued_at"`
-	Stale           bool                 `json:"stale"`
-	TruncatedReason string               `json:"truncated_reason"` // "" or "weather_missing"
-	StartSOCPct     float64              `json:"start_soc_pct"`
-	Steps           []ForecastStep       `json:"steps"`
-	Events          []Event              `json:"events"`
-	Scenarios       []ScenarioLoadResult `json:"scenarios"`
+	PowerPlantID    string         `json:"power_plant_id"`
+	GeneratedAt     time.Time      `json:"generated_at"`
+	WeatherIssuedAt *time.Time     `json:"weather_issued_at"`
+	Stale           bool           `json:"stale"`
+	TruncatedReason string         `json:"truncated_reason"` // "" or "weather_missing"
+	StartSOCPct     float64        `json:"start_soc_pct"`
+	Steps           []ForecastStep `json:"steps"`
+	Events          []Event        `json:"events"`
 }
 
 // ForecastStep is the simulated state of one time step.
@@ -29,7 +28,6 @@ type ForecastStep struct {
 	BaseLoadW           float64                `json:"base_load_w"`
 	IdleW               float64                `json:"idle_w"`
 	ProfileLoadW        float64                `json:"profile_load_w"`
-	ScenarioLoadW       float64                `json:"scenario_load_w"`
 	LoadPowerW          float64                `json:"load_power_w"`
 	BatteryPowerW       float64                `json:"battery_power_w"` // positive = discharging
 	UnmetW              float64                `json:"unmet_w"`
@@ -42,16 +40,15 @@ type ForecastStep struct {
 
 // Profile decision reasons.
 const (
-	ReasonMandatory        = "mandatory" // mandatory built-in profile, always runs
-	ReasonRunning          = "running"
-	ReasonKeptRunning      = "kept_running"
-	ReasonOutsideHours     = "outside_hours"
-	ReasonEnergyLimit      = "energy_limit"
-	ReasonNoDemand         = "no_demand"        // power expression returned 0
-	ReasonExpressionErr    = "expression_error" // power expression failed at runtime
-	ReasonBelowMinSOC      = "below_min_soc"
-	ReasonBlocked          = "blocked"
-	ReasonScenarioInactive = "scenario_inactive" // disabled profile outside its scenario run
+	ReasonMandatory     = "mandatory" // mandatory built-in profile, always runs
+	ReasonRunning       = "running"
+	ReasonKeptRunning   = "kept_running"
+	ReasonOutsideHours  = "outside_hours"
+	ReasonEnergyLimit   = "energy_limit"
+	ReasonNoDemand      = "no_demand"        // power expression returned 0
+	ReasonExpressionErr = "expression_error" // power expression failed at runtime
+	ReasonBelowMinSOC   = "below_min_soc"
+	ReasonBlocked       = "blocked"
 )
 
 // ProfileStep is one profile's decision for one step.

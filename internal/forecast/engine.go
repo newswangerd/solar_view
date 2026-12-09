@@ -35,10 +35,9 @@ type BuiltinProfile struct {
 // Input is everything the engine needs. The engine does no I/O.
 type Input struct {
 	Plant           model.PowerPlant
-	Profiles        []model.LoadProfile           // enabled profiles plus disabled profiles referenced by scenario profile runs, priority descending
+	Profiles        []model.LoadProfile           // enabled only, priority descending
 	Powers          map[string]*profile.PowerExpr // by profile ID, regular (non-built-in) profiles
 	Builtins        map[string]BuiltinProfile     // by profile ID, only for built-in profiles
-	ScenarioLoads   []ResolvedLoad                // scenario loads resolved to absolute times
 	Start           time.Time                     // t0, already truncated to the step
 	StartSOC        float64
 	Weather         []model.WeatherSnapshot    // sorted by PeriodStart
@@ -60,7 +59,6 @@ func Run(in Input) model.Forecast {
 		StartSOCPct:  in.StartSOC,
 		Steps:        []model.ForecastStep{},
 		Events:       []model.Event{},
-		Scenarios:    []model.ScenarioLoadResult{},
 	}
 	// DEFENSIVE: every caller passes these maps, but a nil map would panic on
 	// write, so make sure they exist.
@@ -124,21 +122,6 @@ func Run(in Input) model.Forecast {
 	curtailedByDay := map[string]float64{}
 	pvByDay := map[string]float64{}
 	firstCurtail := map[string]time.Time{}
-
-	runs := make(map[string]*runState, len(in.ScenarioLoads))
-	runFor := make([]*runState, len(in.ScenarioLoads))
-	for i, l := range in.ScenarioLoads {
-		if l.Kind != model.ScenarioLoadProfile {
-			continue
-		}
-		if _, ok := runs[l.ProfileID]; ok {
-			continue // first load for a profile wins; later ones are ignored
-		}
-		rs := &runState{load: l}
-		runs[l.ProfileID] = rs
-		runFor[i] = rs
-	}
-	fixedDelivered := make([]float64, len(in.ScenarioLoads))
 
 	for i := 0; i < n; i++ {
 		start := in.Start.Add(time.Duration(i) * step)
@@ -273,20 +256,6 @@ func Run(in Input) model.Forecast {
 			base = in.BaseLoad[local.Hour()]
 		}
 
-		// A profile is in its scenario run when the run has started by the end
-		// of this step and its target isn't reached yet. Computed once per step.
-		inRun := make(map[string]bool, len(runs))
-		for _, p := range in.Profiles {
-			run, ok := runs[p.ID]
-			if !ok {
-				continue
-			}
-			if run.load.Start.Before(start.Add(step)) &&
-				run.load.DeliveredWh+run.deliveredWh < run.load.TargetWh-ScenarioDoneToleranceWh {
-				inRun[p.ID] = true
-			}
-		}
-
 		type demandResult struct {
 			w   float64
 			err error
@@ -308,30 +277,18 @@ func Run(in Input) model.Forecast {
 			} else {
 				err = errors.New("power expression is not compiled")
 			}
-			if err == nil {
-				if inRun[p.ID] {
-					run := runs[p.ID]
-					remain := run.load.TargetWh - run.load.DeliveredWh - run.deliveredWh
-					if remain < 0 {
-						remain = 0
-					}
-					wW = math.Min(wW, remain/dt)
-				} else if p.MaxEnergy != nil {
-					remain := p.MaxEnergy.AmountWh - st.EnergyTodayWh
-					if remain < 0 {
-						remain = 0
-					}
-					wW = math.Min(wW, remain/dt)
+			if err == nil && p.MaxEnergy != nil {
+				remain := p.MaxEnergy.AmountWh - st.EnergyTodayWh
+				if remain < 0 {
+					remain = 0
 				}
+				wW = math.Min(wW, remain/dt)
 			}
 			demandCache[p.ID] = demandResult{w: wW, err: err}
 			return wW, err
 		}
 
 		energyReached := func(p model.LoadProfile) bool {
-			if inRun[p.ID] {
-				return false
-			}
 			return p.MaxEnergy != nil && states[p.ID].EnergyTodayWh >= p.MaxEnergy.AmountWh
 		}
 		fits := func(wW float64) bool {
@@ -345,17 +302,6 @@ func Run(in Input) model.Forecast {
 		}
 
 		decided := map[string]bool{}
-		// Pass -1: idle scenario-only profiles (disabled, not in their run).
-		for _, p := range in.Profiles {
-			if !p.Enabled && !inRun[p.ID] {
-				decisions[p.ID] = model.ProfileStep{
-					Reason:        model.ReasonScenarioInactive,
-					EnergyTodayWh: states[p.ID].EnergyTodayWh,
-				}
-				decided[p.ID] = true
-			}
-		}
-
 		// Pass 0: mandatory load built-ins.
 		for _, p := range in.Profiles {
 			b, ok := in.Builtins[p.ID]
@@ -373,22 +319,6 @@ func Run(in Input) model.Forecast {
 				EnergyTodayWh: st.EnergyTodayWh,
 			}
 			decided[p.ID] = true
-		}
-
-		// Pass S: scenario fixed loads. They always run and take power first.
-		scenarioW := 0.0
-		for i, l := range in.ScenarioLoads {
-			if l.Kind != model.ScenarioLoadFixed {
-				continue
-			}
-			overlap := overlapHours(start, step, l.Start, l.End)
-			if overlap <= 0 {
-				continue
-			}
-			wW := l.PowerW * overlap / dt
-			scenarioW += wW
-			allocated += wW
-			fixedDelivered[i] += wW * dt
 		}
 
 		// Pass 1: keep running non-flexible profiles.
@@ -527,15 +457,6 @@ func Run(in Input) model.Forecast {
 			st.LastPowerW = d.PowerW
 			d.EnergyTodayWh = st.EnergyTodayWh
 			decisions[p.ID] = d
-
-			if inRun[p.ID] && d.Running {
-				run := runs[p.ID]
-				run.deliveredWh += d.PowerW * dt
-				if run.load.DeliveredWh+run.deliveredWh >= run.load.TargetWh-ScenarioDoneToleranceWh && run.completedAt == nil {
-					t := start.Add(step).UTC()
-					run.completedAt = &t
-				}
-			}
 		}
 
 		isEmpty := unmetW > 1 || (net < 0 && socEnd <= battery.ReservePct+0.1)
@@ -572,8 +493,7 @@ func Run(in Input) model.Forecast {
 			CurtailedW:          curtailedW,
 			BaseLoadW:           base,
 			IdleW:               idle,
-			ScenarioLoadW:       scenarioW,
-			ProfileLoadW:        allocated - scenarioW,
+			ProfileLoadW:        allocated,
 			LoadPowerW:          base + allocated,
 			BatteryPowerW:       batteryW,
 			UnmetW:              unmetW,
@@ -612,72 +532,7 @@ func Run(in Input) model.Forecast {
 	}
 
 	f.Events = events.sorted()
-
-	lastEnd := in.Start
-	if len(f.Steps) > 0 {
-		lastEnd = f.Steps[len(f.Steps)-1].Time.Add(step)
-	}
-	f.Scenarios = make([]model.ScenarioLoadResult, 0, len(in.ScenarioLoads))
-	for i, l := range in.ScenarioLoads {
-		r := model.ScenarioLoadResult{
-			ScenarioID: l.ScenarioID,
-			LoadIndex:  l.LoadIndex,
-			Name:       l.Name,
-			Kind:       l.Kind,
-			ProfileID:  l.ProfileID,
-			StartTime:  l.Start.UTC(),
-		}
-		if l.Kind == model.ScenarioLoadFixed {
-			end := l.End
-			r.EndTime = &end
-			r.EnergyWh = l.PowerW * l.End.Sub(l.Start).Hours()
-			r.DeliveredWh = fixedDelivered[i]
-			r.Completed = len(f.Steps) > 0 && !l.End.After(lastEnd)
-		} else {
-			r.EnergyWh = l.TargetWh
-			run := runFor[i]
-			if run == nil {
-				// A later load for the same profile is ignored.
-				r.DeliveredWh = l.DeliveredWh
-			} else {
-				r.DeliveredWh = l.DeliveredWh + run.deliveredWh
-				r.Completed = r.DeliveredWh >= l.TargetWh-ScenarioDoneToleranceWh
-				switch {
-				case run.completedAt != nil:
-					t := *run.completedAt
-					r.EndTime = &t
-				case l.DeliveredWh >= l.TargetWh-ScenarioDoneToleranceWh:
-					t := in.Start.UTC()
-					r.EndTime = &t
-				}
-			}
-		}
-		f.Scenarios = append(f.Scenarios, r)
-	}
 	return f
-}
-
-// runState tracks a scenario profile run during one forecast.
-type runState struct {
-	load        ResolvedLoad
-	deliveredWh float64
-	completedAt *time.Time
-}
-
-// overlapHours is the number of hours in [start, start+step) that also fall in [a, b).
-func overlapHours(start time.Time, step time.Duration, a, b time.Time) float64 {
-	s := start
-	if a.After(s) {
-		s = a
-	}
-	e := start.Add(step)
-	if b.Before(e) {
-		e = b
-	}
-	if !e.After(s) {
-		return 0
-	}
-	return e.Sub(s).Hours()
 }
 
 type profileState struct {

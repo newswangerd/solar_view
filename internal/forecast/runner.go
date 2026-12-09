@@ -147,39 +147,29 @@ func (r *Runner) RunNow(ctx context.Context, plantID string) (model.Forecast, er
 	return r.run(ctx, plantID)
 }
 
-// extraScenario, when non-nil, is a scenario simulated on top of the active ones.
-type extraScenario struct {
-	Scenario model.Scenario
-	StartDay string // plant-local YYYY-MM-DD
-}
-
-// prepared is the shared loader output for run and Simulate.
-type prepared struct {
-	Plant       model.PowerPlant
-	AllProfiles []model.LoadProfile // every profile of the plant, enabled or not, priority descending
-	Now, T0     time.Time
-	Base        Input  // enabled profiles + active, unfinished scenarios
-	Extra       *Input // Base + extra's loads; nil when extra == nil
-	Finished    []model.Scenario
-	Weather     []model.WeatherSnapshot
-}
-
-// prepare loads everything run and Simulate need. It never writes anything.
-func (r *Runner) prepare(ctx context.Context, plantID string, extra *extraScenario) (prepared, error) {
+func (r *Runner) run(ctx context.Context, plantID string) (model.Forecast, error) {
+	started := time.Now()
 	plant, err := r.Store.GetPlant(ctx, plantID)
 	if err != nil {
-		return prepared{}, err
+		return model.Forecast{}, err
 	}
 	allProfiles, err := r.Store.ListProfiles(ctx, plantID)
 	if err != nil {
-		return prepared{}, err
+		return model.Forecast{}, err
 	}
+	profiles := make([]model.LoadProfile, 0, len(allProfiles))
+	for _, p := range allProfiles {
+		if p.Enabled {
+			profiles = append(profiles, p)
+		}
+	}
+
 	snap, ok, err := r.Store.LatestPlantSnapshot(ctx, plantID)
 	if err != nil {
-		return prepared{}, err
+		return model.Forecast{}, err
 	}
 	if !ok {
-		return prepared{}, ErrNoData
+		return model.Forecast{}, ErrNoData
 	}
 
 	now := r.now()
@@ -195,78 +185,17 @@ func (r *Runner) prepare(ctx context.Context, plantID string, extra *extraScenar
 	}
 	stale := now.Sub(snap.Timestamp) > staleAfter
 
-	byID := make(map[string]model.LoadProfile, len(allProfiles))
-	for _, p := range allProfiles {
-		byID[p.ID] = p
-	}
-
-	loc := plant.Location()
-	active, err := r.Store.ActiveScenarios(ctx, plantID)
-	if err != nil {
-		return prepared{}, err
-	}
-	var activeLoads []ResolvedLoad
-	var finished []model.Scenario
-	for _, sc := range active {
-		loads, err := ResolveScenario(sc, sc.Activation.StartDay, loc)
-		if err != nil {
-			r.Log.Error("resolving scenario", "plant_id", plantID, "scenario_id", sc.ID, "err", err)
-			continue
-		}
-		kept := make([]ResolvedLoad, 0, len(loads))
-		for _, l := range loads {
-			if l.Kind == model.ScenarioLoadProfile {
-				p, ok := byID[l.ProfileID]
-				if !ok || p.Builtin != "" {
-					r.Log.Error("scenario references an unusable profile",
-						"plant_id", plantID, "scenario_id", sc.ID, "profile_id", l.ProfileID)
-					continue
-				}
-				l.DeliveredWh, err = r.deliveredWh(ctx, l.ProfileID, l.Start, t0)
-				if err != nil {
-					return prepared{}, fmt.Errorf("scenario delivery: %w", err)
-				}
-			}
-			kept = append(kept, l)
-		}
-		if scenarioFinished(kept, now) {
-			finished = append(finished, sc)
-			continue
-		}
-		activeLoads = append(activeLoads, kept...)
-	}
-
-	var extraLoads []ResolvedLoad
-	if extra != nil {
-		extraLoads, err = ResolveScenario(extra.Scenario, extra.StartDay, loc)
-		if err != nil {
-			return prepared{}, fmt.Errorf("resolving scenario: %w", err)
-		}
-	}
-
-	baseProfiles := selectProfiles(allProfiles, activeLoads)
-	compileProfiles := baseProfiles
-	if extra != nil {
-		compileProfiles = selectProfiles(allProfiles, append(append([]ResolvedLoad(nil), activeLoads...), extraLoads...))
-	}
-
 	horizon := time.Duration(plant.Forecast.HorizonHours) * time.Hour
 	if horizon <= 0 {
 		horizon = 168 * time.Hour
 	}
 	weather, err := r.Store.WeatherForRange(ctx, plantID, t0.Add(-48*time.Hour), t0.Add(horizon))
 	if err != nil {
-		return prepared{}, fmt.Errorf("loading weather: %w", err)
+		return model.Forecast{}, fmt.Errorf("loading weather: %w", err)
 	}
 	initialSnow := solar.WarmUpSnow(plant, weather, t0)
 
-	enabled := make([]model.LoadProfile, 0, len(allProfiles))
-	for _, p := range allProfiles {
-		if p.Enabled {
-			enabled = append(enabled, p)
-		}
-	}
-	blResult, err := r.BaseLoad.Get(ctx, plant, enabled)
+	blResult, err := r.BaseLoad.Get(ctx, plant, profiles)
 	if err != nil {
 		r.Log.Error("computing base load; using defaults", "plant_id", plantID, "err", err)
 		blResult.ComputedAt = now
@@ -278,7 +207,7 @@ func (r *Runner) prepare(ctx context.Context, plantID string, extra *extraScenar
 
 	powers := map[string]*profile.PowerExpr{}
 	builtins := map[string]BuiltinProfile{}
-	for _, p := range compileProfiles {
+	for _, p := range profiles {
 		if p.Builtin != "" {
 			inst, def, err := builtin.Instantiate(p.Builtin, p.Config)
 			if err != nil {
@@ -295,21 +224,20 @@ func (r *Runner) prepare(ctx context.Context, plantID string, extra *extraScenar
 		}
 	}
 
-	initial, err := r.initialProfiles(ctx, compileProfiles, t0, loc)
+	initial, err := r.initialProfiles(ctx, profiles, t0, plant.Location())
 	if err != nil {
-		return prepared{}, err
+		return model.Forecast{}, err
 	}
 
 	calibration := plant.CalibrationFactor
 	if calibration == 0 {
 		calibration = 1
 	}
-	base := Input{
+	f := Run(Input{
 		Plant:           plant,
-		Profiles:        baseProfiles,
+		Profiles:        profiles,
 		Powers:          powers,
 		Builtins:        builtins,
-		ScenarioLoads:   activeLoads,
 		Start:           t0,
 		StartSOC:        snap.StateOfChargePct,
 		Weather:         weather,
@@ -319,140 +247,9 @@ func (r *Runner) prepare(ctx context.Context, plantID string, extra *extraScenar
 		Calibration:     calibration,
 		GeneratedAt:     now,
 		Stale:           stale,
-	}
-	p := prepared{
-		Plant:       plant,
-		AllProfiles: allProfiles,
-		Now:         now,
-		T0:          t0,
-		Base:        base,
-		Finished:    finished,
-		Weather:     weather,
-	}
-	if extra != nil {
-		extraInput := base
-		extraInput.Profiles = compileProfiles
-		loads := make([]ResolvedLoad, 0, len(activeLoads)+len(extraLoads))
-		loads = append(loads, activeLoads...)
-		loads = append(loads, extraLoads...)
-		extraInput.ScenarioLoads = loads
-		p.Extra = &extraInput
-	}
-	return p, nil
-}
+	})
 
-// selectProfiles keeps every enabled profile plus the profiles named by a
-// profile load, preserving the priority order of all.
-func selectProfiles(all []model.LoadProfile, loads []ResolvedLoad) []model.LoadProfile {
-	needed := make(map[string]bool, len(loads))
-	for _, l := range loads {
-		if l.Kind == model.ScenarioLoadProfile {
-			needed[l.ProfileID] = true
-		}
-	}
-	out := make([]model.LoadProfile, 0, len(all))
-	for _, p := range all {
-		if p.Enabled || needed[p.ID] {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-func scenarioFinished(loads []ResolvedLoad, now time.Time) bool {
-	for _, l := range loads {
-		if l.Kind == model.ScenarioLoadFixed {
-			if l.End.After(now) {
-				return false
-			}
-			continue
-		}
-		if l.DeliveredWh < l.TargetWh-ScenarioDoneToleranceWh {
-			return false
-		}
-	}
-	return true
-}
-
-// deliveredWh integrates a profile's logged power from from to to.
-func (r *Runner) deliveredWh(ctx context.Context, profileID string, from, to time.Time) (float64, error) {
-	if !to.After(from) {
-		return 0, nil
-	}
-	start := from.Add(-7 * 24 * time.Hour)
-	rows, err := r.Store.ProfileStates(ctx, profileID, "", start, to.Add(time.Millisecond))
-	if err != nil {
-		return 0, err
-	}
-	engineRows, err := r.Store.ProfileStates(ctx, profileID, "engine", start, to.Add(time.Millisecond))
-	if err != nil {
-		return 0, err
-	}
-	return baseload.Integrate(rows, engineRows, from, to), nil
-}
-
-func (r *Runner) run(ctx context.Context, plantID string) (model.Forecast, error) {
-	started := time.Now()
-	p, err := r.prepare(ctx, plantID, nil)
-	if err != nil {
-		return model.Forecast{}, err
-	}
-
-	f := Run(p.Base)
-	f.WeatherIssuedAt = weatherIssuedAt(p.Weather, p.T0)
-
-	if err := r.Store.SaveForecast(ctx, f); err != nil {
-		return model.Forecast{}, fmt.Errorf("saving forecast: %w", err)
-	}
-	if err := r.Store.UpsertPVPredictions(ctx, plantID, p.Now, hourlyPredictions(f.Steps, p.Now)); err != nil {
-		r.Log.Error("saving PV predictions", "plant_id", plantID, "err", err)
-	}
-	if err := r.logDecisions(ctx, p.AllProfiles, f, p.Now); err != nil {
-		r.Log.Error("logging profile decisions", "plant_id", plantID, "err", err)
-	}
-	if r.Alerts != nil {
-		if err := r.Alerts.ProcessForecast(ctx, p.Plant, f); err != nil {
-			r.Log.Error("processing forecast alerts", "plant_id", plantID, "err", err)
-		}
-	}
-	if r.Controller != nil && len(f.Steps) > 0 {
-		if err := r.Controller.Apply(ctx, p.Plant, p.AllProfiles, f.Steps[0]); err != nil {
-			r.Log.Error("applying load controllers", "plant_id", plantID, "err", err)
-		}
-	}
-	for _, sc := range p.Finished {
-		now := p.Now
-		if err := r.Store.SetScenarioActivation(ctx, sc.ID, nil, &now); err != nil {
-			r.Log.Error("deactivating finished scenario", "plant_id", plantID, "scenario_id", sc.ID, "err", err)
-			continue
-		}
-		r.Log.Info("scenario finished", "plant_id", plantID, "scenario_id", sc.ID)
-	}
-	r.Log.Info("forecast complete", "plant_id", plantID,
-		"steps", len(f.Steps), "events", len(f.Events), "duration_ms", time.Since(started).Milliseconds())
-	return f, nil
-}
-
-// Simulate runs a what-if forecast on top of the active scenarios. It never writes.
-func (r *Runner) Simulate(ctx context.Context, plantID string, sc model.Scenario, startDay string) (model.ScenarioSimulation, error) {
-	p, err := r.prepare(ctx, plantID, &extraScenario{Scenario: sc, StartDay: startDay})
-	if err != nil {
-		return model.ScenarioSimulation{}, err
-	}
-	baseline := Run(p.Base)
-	baseline.WeatherIssuedAt = weatherIssuedAt(p.Weather, p.T0)
-	scenario := Run(*p.Extra)
-	scenario.WeatherIssuedAt = weatherIssuedAt(p.Weather, p.T0)
-	return model.ScenarioSimulation{
-		StartDay:   startDay,
-		Baseline:   baseline,
-		Scenario:   scenario,
-		Comparison: Compare(baseline, scenario),
-	}, nil
-}
-
-// weatherIssuedAt is the greatest issued_at among the forecast rows used.
-func weatherIssuedAt(weather []model.WeatherSnapshot, t0 time.Time) *time.Time {
+	// Greatest issued_at among the forecast weather rows used.
 	var issued *time.Time
 	for i := range weather {
 		w := &weather[i]
@@ -464,7 +261,30 @@ func weatherIssuedAt(weather []model.WeatherSnapshot, t0 time.Time) *time.Time {
 			issued = &t
 		}
 	}
-	return issued
+	f.WeatherIssuedAt = issued
+
+	if err := r.Store.SaveForecast(ctx, f); err != nil {
+		return model.Forecast{}, fmt.Errorf("saving forecast: %w", err)
+	}
+	if err := r.Store.UpsertPVPredictions(ctx, plantID, now, hourlyPredictions(f.Steps, now)); err != nil {
+		r.Log.Error("saving PV predictions", "plant_id", plantID, "err", err)
+	}
+	if err := r.logDecisions(ctx, profiles, f, now); err != nil {
+		r.Log.Error("logging profile decisions", "plant_id", plantID, "err", err)
+	}
+	if r.Alerts != nil {
+		if err := r.Alerts.ProcessForecast(ctx, plant, f); err != nil {
+			r.Log.Error("processing forecast alerts", "plant_id", plantID, "err", err)
+		}
+	}
+	if r.Controller != nil && len(f.Steps) > 0 {
+		if err := r.Controller.Apply(ctx, plant, profiles, f.Steps[0]); err != nil {
+			r.Log.Error("applying load controllers", "plant_id", plantID, "err", err)
+		}
+	}
+	r.Log.Info("forecast complete", "plant_id", plantID,
+		"steps", len(f.Steps), "events", len(f.Events), "duration_ms", time.Since(started).Milliseconds())
+	return f, nil
 }
 
 func (r *Runner) compiledPower(plantID string, p model.LoadProfile) *profile.PowerExpr {
@@ -528,9 +348,7 @@ func (r *Runner) logDecisions(ctx context.Context, profiles []model.LoadProfile,
 	for _, p := range profiles {
 		decision, ok := step0.Profiles[p.ID]
 		if !ok {
-			// A profile outside the forecast (disabled, not in a scenario run)
-			// counts as off.
-			decision = model.ProfileStep{Running: false, PowerW: 0}
+			continue
 		}
 		rows, err := r.Store.ProfileStates(ctx, p.ID, "engine", now.Add(-time.Millisecond), now.Add(time.Millisecond))
 		if err != nil {

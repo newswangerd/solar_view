@@ -10,6 +10,7 @@ import type {
   LoadProfileWithControl,
   PlantSummary,
   PowerPlant,
+  Scenario,
 } from "../types";
 import { fmtEnergy, fmtPct, fmtTime, fmtWatts } from "../format";
 
@@ -20,6 +21,7 @@ const plant = ref<PowerPlant | null>(null);
 const summary = ref<PlantSummary | null>(null);
 const forecast = ref<Forecast | null>(null);
 const profiles = ref<LoadProfileWithControl[]>([]);
+const scenarios = ref<Scenario[]>([]);
 const baseLoad = ref<BaseLoadResult | null>(null);
 const message = ref("");
 const backfillMessage = ref("");
@@ -35,15 +37,17 @@ const tz = computed(() => plant.value?.time_zone ?? "UTC");
 
 async function load(showErrors = true) {
   try {
-    const [p, pr, bl, allPlants] = await Promise.all([
+    const [p, pr, bl, allPlants, sc] = await Promise.all([
       api.get<PowerPlant>(`/api/power-plants/${plantId.value}`),
       api.get<LoadProfileWithControl[]>(`/api/power-plants/${plantId.value}/load-profiles`),
       api.get<BaseLoadResult>(`/api/power-plants/${plantId.value}/base-load`).catch(() => null),
       api.get<PlantSummary[]>("/api/power-plants"),
+      api.get<Scenario[]>(`/api/power-plants/${plantId.value}/scenarios`).catch(() => []),
     ]);
     plant.value = p;
     profiles.value = pr;
     baseLoad.value = bl;
+    scenarios.value = sc;
     summary.value = allPlants.find((x) => x.id === p.id) ?? null;
     try {
       forecast.value = await api.get<Forecast>(`/api/power-plants/${plantId.value}/forecast`);
@@ -267,6 +271,18 @@ const loadDatasets = computed(() => {
       tension: 0.15,
     });
   });
+  if (visibleSteps.value.some((s) => (s.scenario_load_w ?? 0) > 0)) {
+    list.push({
+      label: "Scenario loads",
+      data: visibleSteps.value.map((s) => s.scenario_load_w ?? 0),
+      borderColor: "#c2569b",
+      backgroundColor: "#c2569b99",
+      fill: true,
+      stack: "load",
+      pointRadius: 0,
+      tension: 0.15,
+    });
+  }
   list.push({
     label: "PV potential",
     data: solarPotential,
@@ -423,6 +439,10 @@ function profileName(id: string): string {
   return profiles.value.find((p) => p.id === id)?.name ?? id;
 }
 
+function scenarioName(id: string): string {
+  return scenarios.value.find((s) => s.id === id)?.name ?? id;
+}
+
 const profileRows = computed(() => {
   const ordered = [...profiles.value].sort((a, b) => b.priority - a.priority);
   return ordered;
@@ -544,6 +564,7 @@ function headerLabel(index: number): string {
   <nav class="nav" style="margin-bottom: 1rem">
     <router-link :to="`/plants/${plantId}`" class="router-link-active">Dashboard</router-link>
     <router-link :to="`/plants/${plantId}/profiles`">Load profiles</router-link>
+    <router-link :to="`/plants/${plantId}/scenarios`">Scenarios</router-link>
     <router-link :to="`/plants/${plantId}/history`">History</router-link>
     <router-link :to="`/plants/${plantId}/accuracy`">Accuracy</router-link>
     <router-link :to="`/plants/${plantId}/alerts`">Alerts</router-link>
@@ -744,9 +765,46 @@ function headerLabel(index: number): string {
         <span style="color: #e08600">blocked</span>
         <span style="color: #cf3a2e">below min SOC</span>
         <span style="color: #8b96a5">outside hours</span>
-        <span style="color: #dfe4ea">no demand / limit</span>
+        <span style="color: #dfe4ea">no demand / limit / not in scenario</span>
         <span style="color: #8a4fd3">expression error</span>
       </div>
+    </section>
+
+    <section v-if="forecast?.scenarios?.length" class="card">
+      <div class="row between">
+        <h2>Active scenarios</h2>
+        <router-link :to="`/plants/${plantId}/scenarios`" class="small">Manage scenarios</router-link>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Scenario</th>
+            <th>Load</th>
+            <th>Starts</th>
+            <th>Status</th>
+            <th>Energy</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="(entry, index) in forecast.scenarios" :key="index">
+            <td>{{ scenarioName(entry.scenario_id) }}</td>
+            <td>{{ entry.name }}</td>
+            <td>{{ fmtTime(entry.start_time, tz) }}</td>
+            <td>
+              <template v-if="entry.kind === 'fixed'">
+                until {{ fmtTime(entry.end_time, tz) }}
+              </template>
+              <template v-else-if="entry.completed">
+                finishes {{ fmtTime(entry.end_time, tz) }}
+              </template>
+              <template v-else>not finished within the forecast</template>
+            </td>
+            <td>
+              {{ fmtEnergy(entry.delivered_wh) }} of {{ fmtEnergy(entry.energy_wh) }}
+            </td>
+          </tr>
+        </tbody>
+      </table>
     </section>
 
     <div class="grid cols-2">

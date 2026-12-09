@@ -4,6 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import { api, ApiError } from "../api";
 import type {
   BuiltinProfile,
+  LoadProfile,
   LoadProfileWithControl,
   PluginInstance,
   PowerPlant,
@@ -11,12 +12,14 @@ import type {
 } from "../types";
 import SchemaForm from "../components/SchemaForm.vue";
 import { profileDraft } from "../composables/profileDraft";
+import { fmtEnergy, fmtTime } from "../format";
 
 const route = useRoute();
 const router = useRouter();
 const plantId = computed(() => String(route.params.id));
 const plant = ref<PowerPlant | null>(null);
 const profiles = ref<LoadProfileWithControl[]>([]);
+const tz = computed(() => plant.value?.time_zone ?? "UTC");
 const templates = ref<ProfileTemplate[]>([]);
 const builtins = ref<BuiltinProfile[]>([]);
 const controllers = ref<PluginInstance[]>([]);
@@ -195,6 +198,31 @@ async function createBuiltin() {
 function builtinTitle(p: LoadProfileWithControl): string {
   return builtins.value.find((b) => b.name === p.builtin)?.title ?? p.builtin;
 }
+
+function scenarioLine(p: LoadProfileWithControl): string {
+  const s = p.scenario;
+  if (!s) return "";
+  let text = `Runs from ${fmtTime(s.start_at, tz.value)}`;
+  if (s.end_at) text += ` until ${fmtTime(s.end_at, tz.value)}`;
+  if (s.energy_wh !== null) text += ` · until ${fmtEnergy(s.energy_wh)} used`;
+  return text;
+}
+
+function copyAsScenario(p: LoadProfileWithControl) {
+  const draft = JSON.parse(JSON.stringify(p)) as LoadProfile & { control?: unknown };
+  delete draft.control;
+  draft.id = "";
+  draft.priority = 0;
+  draft.name = `${p.name} (scenario)`;
+  draft.enabled = true;
+  draft.scenario = {
+    start_at: new Date(Math.floor(Date.now() / 60000) * 60000).toISOString(),
+    end_at: null,
+    energy_wh: null,
+  };
+  profileDraft.value = draft;
+  router.push(`/plants/${plantId.value}/profiles/new`);
+}
 </script>
 
 <template>
@@ -256,6 +284,7 @@ function builtinTitle(p: LoadProfileWithControl): string {
         <div class="grow">
           <div>
             <strong>{{ p.name }}</strong>
+            <span v-if="p.scenario" class="badge info" style="margin-left: 0.4rem">Scenario</span>
             <span class="badge" style="margin-left: 0.4rem">priority {{ p.priority }}</span>
             <span v-if="p.flexible" class="badge info" style="margin-left: 0.3rem">flexible</span>
             <span v-else class="badge" style="margin-left: 0.3rem">non-flexible</span>
@@ -275,6 +304,7 @@ function builtinTitle(p: LoadProfileWithControl): string {
               {{ controllers.find((c) => c.id === p.load_controller_instance_id)?.name ?? "unknown" }}
             </span>
           </div>
+          <div v-if="p.scenario" class="small muted">{{ scenarioLine(p) }}</div>
           <div v-if="p.control?.last_error" class="small error">{{ p.control.last_error }}</div>
         </div>
         <label class="row small">
@@ -282,6 +312,13 @@ function builtinTitle(p: LoadProfileWithControl): string {
           Enabled
         </label>
         <button v-if="p.control?.manual_override" class="small" @click="resume(p)">Resume automatic control</button>
+        <button
+          v-if="p.builtin === '' && !p.scenario"
+          class="small"
+          @click="copyAsScenario(p)"
+        >
+          Copy as scenario
+        </button>
         <router-link class="btn small" :to="`/profiles/${p.id}/edit`">Edit</router-link>
         <button class="small danger" @click="remove(p)">Delete</button>
       </div>

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"unicode/utf8"
 
 	"solarview/internal/model"
 )
@@ -37,7 +38,7 @@ func ValidateOAuth(o *model.PluginOAuth, configSchema json.RawMessage, secretFie
 	if (o.ClientID != "") == (o.ClientIDField != "") {
 		return fmt.Errorf("oauth must set exactly one of client_id and client_id_field")
 	}
-	if len(o.ClientID) > 500 {
+	if utf8.RuneCountInString(o.ClientID) > 500 {
 		return fmt.Errorf("oauth.client_id must be at most 500 characters")
 	}
 	if o.ClientIDField != "" {
@@ -48,7 +49,7 @@ func ValidateOAuth(o *model.PluginOAuth, configSchema json.RawMessage, secretFie
 	if o.ClientSecret != "" && o.ClientSecretField != "" {
 		return fmt.Errorf("oauth must not set both client_secret and client_secret_field")
 	}
-	if len(o.ClientSecret) > 500 {
+	if utf8.RuneCountInString(o.ClientSecret) > 500 {
 		return fmt.Errorf("oauth.client_secret must be at most 500 characters")
 	}
 	if o.ClientSecretField != "" {
@@ -81,7 +82,7 @@ func ValidateOAuth(o *model.PluginOAuth, configSchema json.RawMessage, secretFie
 // validAbsoluteHTTPURL reports whether s is an absolute http(s) URL with a
 // host and no more than 2000 characters.
 func validAbsoluteHTTPURL(s string) bool {
-	if s == "" || len(s) > 2000 {
+	if s == "" || utf8.RuneCountInString(s) > 2000 {
 		return false
 	}
 	u, err := url.Parse(s)

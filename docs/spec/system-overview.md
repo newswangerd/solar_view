@@ -27,6 +27,7 @@ who may manage several power plants.
 | **Simulation State** | The (measured or predicted) state of a power plant at one step of a forecast. This is the input to load profiles. |
 | **Forecast** | The output of the forecast engine: a timeline of simulation states plus events. |
 | **Load Profile** | A rule describing when a load is allowed to run and how much power it draws. |
+| **Scenario** | A saved set of one-off loads (e.g. "hot tub tonight", "charge the EV by 50 kWh"). It can be simulated as a what-if, or activated so that it becomes part of the real forecast until it finishes. |
 | **Inverter Plugin** | A JavaScript plugin that reads Power Plant Snapshots from inverter hardware or APIs. |
 | **Weather Plugin** | A JavaScript plugin that reads Weather Snapshots from a weather provider. |
 | **Load Controller Plugin** | A JavaScript plugin that switches a real load on or off to match the state of a load profile. |
@@ -156,6 +157,7 @@ The output of the forecast engine for one power plant.
 | `weather_issued_at` | `issued_at` of the weather forecast used. |
 | `steps` | List of Simulation States, one per time step, including each profile's `running` decision and its power draw. |
 | `events` | Notable events, e.g. `soc_below_minimum` (SOC drops below a profile's minimum), `battery_empty` (SOC reaches the battery reserve), `profile_blocked` (a profile wanted to run but a higher priority load won), `curtailment` (surplus PV is being wasted). Each event has a time, type, affected profile (if any) and message. |
+| `scenarios` | One result per load of the scenarios included in the forecast: when it starts and ends (or when a profile run is predicted to reach its energy target), and how much energy it uses. |
 
 ## Configuration
 
@@ -176,6 +178,7 @@ not share batteries, loads or forecasts.
 | `inverter` | Inverter configuration (see below). |
 | `system_losses` | Combined wiring, soiling, mismatch and connection losses. Default 14%. |
 | `load_profiles` | The load profiles for this power plant. |
+| `scenarios` | Saved scenarios for this power plant (see [Scenarios](#scenarios)). |
 | `alert_rules` | Which alert types are sent for this power plant and through which alert plugin instances (see [Alerts](#alerts)). |
 
 ### Array
@@ -275,8 +278,8 @@ For each time step:
 1. Look up the newest Weather Snapshot covering the step.
 2. Predict `pv_potential` with the PV production model.
 3. Predict `base_load`.
-4. Evaluate load profiles in priority order, highest priority first (see
-   [Scheduling](#scheduling)).
+4. Add the fixed loads of active scenarios, then evaluate load profiles in priority order,
+   highest priority first (see [Scheduling](#scheduling) and [Scenarios](#scenarios)).
 5. Update the battery:
    - Net power = PV − base load − running profiles − inverter idle power.
    - Positive net power charges the battery, up to `max_charge_power` and 100% SOC. Any
@@ -294,6 +297,10 @@ too old (default: older than 15 minutes), the forecast is marked as stale in the
 Load scheduling is greedy and priority-based: **the highest priority load wins.** There is no
 dynamic load allocation, lookahead or optimization; the engine does not delay a load now
 because it predicts more sun later.
+
+Fixed loads from active scenarios are allocated before any profile and are never blocked,
+like mandatory loads. A profile run from a scenario is scheduled as its profile, with the
+run's remaining energy in place of the daily `max_energy`.
 
 At each step, profiles are allocated power in two passes:
 
@@ -565,6 +572,39 @@ power at every step. Each built-in lives in its own file in `internal/profile/bu
 The first built-in is **Constant base load**. It's an always-on load with a fixed power, and
 it replaces the learned base load for the power plant. More built-ins will be added later.
 
+## Scenarios
+
+Load profiles describe loads that recur. Scenarios answer questions about one-off events:
+
+- Will I run out of power this week if I use the hot tub tonight?
+- Will I run out of power this week if I use the clothes dryer today?
+- My EV needs 50 kWh. When will it be fully charged?
+
+A scenario is a named list of loads. Each load is one of two kinds:
+
+| Kind | Meaning | Example |
+|---|---|---|
+| **Fixed** | A block of time with a known consumption, given as average power or as total energy. It always runs. | Dryer uses 5 kWh from 14:00 to 16:00. Hot tub draws 800 W from 17:00 to 23:00, and then 3000 W from 09:00 to 10:30 the next day (two loads). |
+| **Profile run** | Runs an existing load profile under its own rules (hours, power expression, minimum SOC, priority) from a start time until it has used a given amount of energy. During the run, the profile's daily `max_energy` is ignored, and a disabled profile runs too. | EV charging profile until 50 kWh. |
+
+Times in a scenario are relative to a **start day** ("day 0 at 17:00, day 1 at 09:00"), which
+is chosen when the scenario is used. So a saved scenario can be reused on any day.
+
+A scenario can be used in two ways:
+
+- **Simulate.** The forecast is run twice from the same data, without and with the
+  scenario, and the results are compared: lowest state of charge, whether and when the
+  battery reaches its reserve, unmet energy, new forecast events, energy taken from other
+  profiles, and when each load finishes. Nothing is saved, and loads aren't switched.
+- **Activate.** The scenario's loads become part of the plant's real forecast, so alerts and
+  load controllers take them into account. Progress of a profile run carries over between
+  forecast runs, using the profile's on/off history. When every fixed load has ended and
+  every profile run has reached its target, the scenario is deactivated automatically. The
+  user can also deactivate it at any time.
+
+Fixed loads are never switched by load controllers; the user runs them by hand. A profile
+run is switched by the profile's load controller, if it has one.
+
 ## Storage and Scheduling
 
 - Snapshots, configuration and forecasts are stored in SQLite.
@@ -645,6 +685,8 @@ The following views need to be supported:
 - Configure alert rules for a power plant
 - View active and past alerts
 - Add, edit, reorder (priority) and delete load profiles for a power plant
+- Add, edit and delete scenarios for a power plant; simulate a scenario and compare it with
+  the normal forecast; activate and deactivate scenarios
 - View the current state and the predicted power production, usage and state of charge for
   the upcoming week, including forecast events
 - View historical data, with a manual button to load up to a week of history from the

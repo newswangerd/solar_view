@@ -222,8 +222,10 @@ func Run(in Input) model.Forecast
 
 `Input` (see the boilerplate for the exact struct) contains:
 - the plant
-- enabled profiles sorted by **priority descending**
+- `Profiles`: the enabled profiles, plus the **disabled** profiles that a scenario profile
+  run in `ScenarioLoads` refers to, sorted by **priority descending**
 - compiled power expressions by profile ID (`Powers`), and built-in instances (`Builtins`)
+- `ScenarioLoads []ResolvedLoad`: scenario loads resolved to absolute times (§ Scenarios)
 - `Start` (t0) and `StartSOC`
 - the weather list
 - `BaseLoad [24]float64`, indexed by local hour
@@ -249,6 +251,8 @@ func Run(in Input) model.Forecast
 | `snow[arrayID]` | `InitialSnow` |
 | `localDay` | Local date of `t0` |
 | `emptyEpisode` | false |
+| `runs[profileID]` | One entry per `ScenarioLoads` item with `Kind == "profile"`: the load, plus `deliveredWh = 0` (energy delivered **in this forecast**) and `completedAt = nil`. If two items name the same profile, keep the first and ignore the rest. |
+| `fixedDelivered[i]` | 0 for each `ScenarioLoads` item |
 
 ### Per step, in this exact order
 
@@ -280,19 +284,35 @@ func Run(in Input) model.Forecast
    - `base + allocated + w <= inverter.max_output_w`
    - `(base + idle + allocated + w) − pv <= battery.max_discharge_w`
 
-   `energyReached(p)` is `p.MaxEnergy != nil && st.EnergyTodayWh >= p.MaxEnergy.AmountWh`.
+   **`inRun(p)`** is true when `runs[p.ID]` exists, `run.Start < start + step`, and
+   `run.DeliveredWh + run.deliveredWh < run.TargetWh − ScenarioDoneToleranceWh`. Compute it
+   once per profile at the start of this step and reuse it until step 7.
+
+   `energyReached(p)` is `false` when `inRun(p)`. Otherwise it is
+   `p.MaxEnergy != nil && st.EnergyTodayWh >= p.MaxEnergy.AmountWh`.
 
    **`demand(p)`** is the profile's average power for this step:
    1. Build `data` (all fields in § Power expressions; `data.load_power` includes
       `allocated` so far) and `env = profile.NewEnv(p.Config, data)`.
    2. `w = Powers[p.ID].Eval(env)`, or `Builtins[p.ID].Instance.PowerW(env)` for a built-in.
-   3. **Energy clip:** if `p.MaxEnergy != nil`,
-      `w = min(w, (MaxEnergy.AmountWh − st.EnergyTodayWh) / dt)`. The last step before the
-      limit draws only what's left, so it's partial.
+   3. **Energy clip:**
+      - If `inRun(p)`: `w = min(w, max(0, run.TargetWh − run.DeliveredWh − run.deliveredWh) / dt)`.
+        `p.MaxEnergy` is ignored.
+      - Otherwise, if `p.MaxEnergy != nil`:
+        `w = min(w, (MaxEnergy.AmountWh − st.EnergyTodayWh) / dt)`.
+
+      The last step before the limit draws only what's left, so it's partial.
    4. Return `w`. If evaluation fails, return the error.
 
    Evaluate `demand(p)` **at most once per profile per step**, at the point shown in the
    passes below, and reuse the value.
+
+   The passes run in this order: −1, 0, S, 1, 2.
+
+   **Pass −1 (idle scenario-only profiles).** For each profile with `!p.Enabled && !inRun(p)`:
+   record `Running = false`, `PowerW = 0`, reason `scenario_inactive`, and mark it decided.
+   Such a profile is in `Profiles` only because of a scenario run that hasn't started yet or
+   has finished.
 
    **Pass 0 (mandatory `load` built-ins).** For each profile in priority order whose built-in
    is `Mandatory` with `Kind == load`:
@@ -303,9 +323,20 @@ func Run(in Input) model.Forecast
    Skip `fits`. Mandatory loads are never blocked; if they exceed the limits, the battery step
    reports `UnmetW`.
 
+   **Pass S (scenario fixed loads).** For each `ScenarioLoads` item `L` with `Kind == "fixed"`,
+   in input order:
+   - `overlapH` = hours of overlap between `[start, start + step)` and `[L.Start, L.End)`
+     (0 if they don't overlap)
+   - `w = L.PowerW × overlapH / dt`
+   - `scenarioW += w`, `allocated += w`, `fixedDelivered[i] += w × dt`
+
+   `scenarioW` starts at 0 each step. Skip `fits`: fixed loads always run. If they exceed the
+   limits, the battery step reports `UnmetW`. Because they are in `allocated`, they reduce
+   the power available to passes 1 and 2 and appear in `data.load_power`.
+
    **In passes 1 and 2**, regular profiles and non-mandatory built-ins are handled the same
-   way; only `demand(p)` differs. Base-load and mandatory built-ins are already decided and
-   are skipped.
+   way; only `demand(p)` differs. Base-load and mandatory built-ins, and profiles decided in
+   pass −1, are already decided and are skipped.
 
    **Pass 1 (keep running non-flexible profiles).** For each profile `p` in priority order
    where `!p.Flexible && st.Running`:
@@ -366,6 +397,10 @@ func Run(in Input) model.Forecast
    - Otherwise: `RunningSince = nil`.
    - Then set `st.Running = decision.Running` and `st.LastPowerW = decision.PowerW`. The next
      step reads this as `profile.power`.
+   - If `inRun(p)` (as computed for this step) and it's running:
+     `run.deliveredWh += decision.PowerW × dt`. If now
+     `run.DeliveredWh + run.deliveredWh >= run.TargetWh − ScenarioDoneToleranceWh` and
+     `run.completedAt == nil`, set `run.completedAt = start + step`.
 8. **Empty-battery episode.**
    - `isEmpty = unmetW > 1 || (net < 0 && socEnd <= reserve_pct + 0.1)`.
    - If `isEmpty && !emptyEpisode`: emit `battery_empty` at `start` and set
@@ -375,7 +410,8 @@ func Run(in Input) model.Forecast
    - `Time = start`, `StepHours = dt`, `Weather = w.Values`
    - `PVPotentialW = pv`, `PVPotentialP10W`, `PVPotentialP90W`
    - `PVPowerW = pvUsed`, `CurtailedW`
-   - `BaseLoadW = base`, `IdleW = idle`, `ProfileLoadW = allocated`
+   - `BaseLoadW = base`, `IdleW = idle`
+   - `ScenarioLoadW = scenarioW`, `ProfileLoadW = allocated − scenarioW` (profiles only)
    - `LoadPowerW = base + allocated`
    - `BatteryPowerW = batteryW`, `UnmetW`
    - `StateOfChargePct = soc`, `StateOfChargeEndPct = socEnd`
@@ -383,6 +419,9 @@ func Run(in Input) model.Forecast
    - `SnowCovered` = whether any array is covered
    - `Profiles = decisions`, each including `EnergyTodayWh` after the update
 10. `soc = socEnd`.
+
+After the loop, set `Forecast.Scenarios` (§ Scenarios, Results). It is always a non-nil
+slice.
 
 ### Events (`events.go`)
 
@@ -468,40 +507,284 @@ load chart: "Profiles without a load controller are counted in base load history
 - `RunNow(ctx, plantID) (model.Forecast, error)` runs synchronously. It's used by the API;
   share a mutex per plant with the worker.
 
-### `run(ctx, plantID)`
+### `prepare(ctx, plantID, extra)`
 
-1. Load the plant and its enabled profiles, sorted by priority descending.
+`run` and `Simulate` share one loader:
+
+```go
+// extra, when non-nil, is a scenario simulated on top of the active ones.
+type extraScenario struct {
+    Scenario model.Scenario
+    StartDay string // plant-local YYYY-MM-DD
+}
+
+type prepared struct {
+    Plant       model.PowerPlant
+    AllProfiles []model.LoadProfile // every profile of the plant, enabled or not, priority descending
+    Now, T0     time.Time
+    Base        Input  // enabled profiles + active, unfinished scenarios
+    Extra       *Input // Base + extra's loads; nil when extra == nil
+    Finished    []model.Scenario // active scenarios that have finished; not in Base or Extra
+}
+
+func (r *Runner) prepare(ctx context.Context, plantID string, extra *extraScenario) (prepared, error)
+```
+
+1. Load the plant and **all** its profiles (`ListProfiles`, priority descending).
 2. Load the latest `plant_snapshots` row.
    - If there's none, return `ErrNoData`.
    - Don't save anything. The API returns 404 `no_data` for the forecast.
 3. Set up the timing values:
-   - `now = time.Now().UTC()`
+   - `now = r.now()` (UTC)
    - `t0 = now.Truncate(step)`
    - `stale = now − snapshot.ts > stale_after_minutes`
-4. Load weather with `store.WeatherForRange(t0 − 48h, t0 + horizon)`. Run the snow warm-up
+4. **Active scenarios** (§ Scenarios, Activation): `store.ActiveScenarios(plantID)`. For each,
+   in order:
+   1. `loads, err := ResolveScenario(sc, sc.Activation.StartDay, plant.Location())`. On error,
+      log it with `plant_id` and `scenario_id` and skip the scenario.
+   2. Drop each `profile` load whose profile is missing from `AllProfiles` or has
+      `builtin != ""`. Log an error for each dropped load. This shouldn't happen after
+      validation.
+   3. For each remaining `profile` load: `L.DeliveredWh = r.deliveredWh(ctx, L.ProfileID, L.Start, t0)`.
+   4. The scenario is **finished** when every `fixed` load has `End <= now` and every
+      `profile` load has `DeliveredWh >= TargetWh − ScenarioDoneToleranceWh`. A finished
+      scenario goes into `Finished` and its loads are not used. Otherwise, append its loads
+      to `activeLoads`.
+5. If `extra != nil`: `extraLoads, err := ResolveScenario(extra.Scenario, extra.StartDay, loc)`.
+   Return the error wrapped with `fmt.Errorf`. `DeliveredWh` stays 0 for these loads.
+6. **Profiles.**
+   - `baseProfiles` = the profiles in `AllProfiles` (keeping their order) that are enabled, or
+     that a `profile` load in `activeLoads` names.
+   - `extraProfiles` = the same, also including the profiles that `extraLoads` names.
+7. Load weather with `store.WeatherForRange(t0 − 48h, t0 + horizon)`. Run the snow warm-up
    (see `05-pv-model.md` §7).
-5. Get the base load from the cache.
-6. Compile power expressions with `profile.CompilePower`, cached by
-   `profile.ID + profile.UpdatedAt`. Instantiate built-ins (§ Built-in profiles). If
-   compiling fails (should not happen after validation), leave the profile out of
-   `Input.Powers`. The engine then treats it as `expression_error` every step. Log it once.
-7. Build the initial profile state from `profile_state_log`:
-   - `Running` = the latest row of any source.
-   - `RunningSince` = the time of the latest off→on transition.
-   - `EnergyTodayWh` = integrate the logged power (see § Base load step 2) over the
-     on-intervals in `[local midnight of t0, t0)`.
-   - `LastPowerW` = the latest logged power if running, else 0.
-8. Run the engine:
-   `forecast.Run(Input{..., StartSOC: snapshot.soc, Calibration: plant.calibration_factor})`.
-   Set `WeatherIssuedAt` to the greatest `issued_at` among the forecast-kind weather rows
-   used.
-9. Save the results:
+8. Get the base load from the cache. Pass only the **enabled** profiles, as before.
+9. For every profile in `extraProfiles` (or `baseProfiles` when there's no extra), compile
+   power expressions with `profile.CompilePower`, cached by `profile.ID + profile.UpdatedAt`.
+   Instantiate built-ins (§ Built-in profiles). If compiling fails (should not happen after
+   validation), leave the profile out of `Input.Powers`. The engine then treats it as
+   `expression_error` every step. Log it once.
+10. Build the initial profile state from `profile_state_log` for the same profiles:
+    - `Running` = the latest row of any source.
+    - `RunningSince` = the time of the latest off→on transition.
+    - `EnergyTodayWh` = integrate the logged power (see § Base load step 2) over the
+      on-intervals in `[local midnight of t0, t0)`.
+    - `LastPowerW` = the latest logged power if running, else 0.
+11. Build `Base = Input{Profiles: baseProfiles, ScenarioLoads: activeLoads, StartSOC:
+    snapshot.soc, Calibration: plant.calibration_factor, ...}`. If `extra != nil`, `Extra` is a
+    copy of `Base` with `Profiles = extraProfiles` and
+    `ScenarioLoads = activeLoads + extraLoads` (a new slice; don't append to `activeLoads` in
+    place). The two inputs may share the `Powers`, `Builtins`, `InitialProfiles` and
+    `InitialSnow` maps, because the engine never writes to them.
+
+`deliveredWh(ctx, profileID, from, to)` returns 0 when `!to.After(from)`. Otherwise it loads
+`ProfileStates(profileID, "", from − 7 days, to + 1 ms)` and
+`ProfileStates(profileID, "engine", same range)` and returns
+`baseload.Integrate(rows, engineRows, from, to)`.
+
+### `run(ctx, plantID)`
+
+1. `p, err := r.prepare(ctx, plantID, nil)`.
+2. Run the engine: `f := Run(p.Base)`. Set `WeatherIssuedAt` to the greatest `issued_at`
+   among the forecast-kind weather rows used (helper `weatherIssuedAt(weather, t0)`, shared
+   with `Simulate`).
+3. Save the results:
    - `store.SaveForecast` (replaces the plant's row).
    - `store.UpsertPVPredictions` (`05-pv-model.md`, Accuracy data).
-10. **Log engine decisions.** For each profile, compare `Steps[0].Profiles[id]` (`Running`
-    and `PowerW`) with that profile's latest `source='engine'` log row. If `Running` differs,
-    or `PowerW` differs by more than 1 W, or there's no row,
-    insert `profile_state_log(profile_id, ts=now, running, power_w, 'engine')`.
-11. `alerts.ProcessForecast(ctx, plant, forecast)`.
-12. `control.Apply(ctx, plant, profiles, forecast.Steps[0])`.
-13. Log `forecast complete` with the step count, event count and duration.
+4. **Log engine decisions.** For **every** profile in `p.AllProfiles`, take
+   `Steps[0].Profiles[id]`. A profile that isn't in the step (disabled, not in a scenario
+   run) counts as `Running = false, PowerW = 0`. Compare it with that profile's latest
+   `source='engine'` log row. If `Running` differs, or `PowerW` differs by more than 1 W, or
+   there's no row, insert `profile_state_log(profile_id, ts=now, running, power_w, 'engine')`.
+5. `alerts.ProcessForecast(ctx, plant, forecast)`.
+6. `control.Apply(ctx, plant, p.AllProfiles, forecast.Steps[0])`. Pass **every** profile so
+   that a profile which left the forecast (disabled, or its scenario run ended) is switched
+   off (`07-alerts-control.md`).
+7. For each scenario in `p.Finished`: `store.SetScenarioActivation(ctx, sc.ID, nil, &now)`
+   and log `scenario finished` at info with `plant_id` and `scenario_id`. Log an error and
+   continue if it fails.
+8. Log `forecast complete` with the step count, event count and duration.
+
+### `Simulate(ctx, plantID, sc, startDay)`
+
+```go
+func (r *Runner) Simulate(ctx context.Context, plantID string, sc model.Scenario, startDay string) (model.ScenarioSimulation, error)
+```
+
+Used by the simulate endpoint. It **never writes**: no forecast, PV predictions, profile log,
+alerts, controller calls or scenario updates. It doesn't take the plant lock.
+
+1. `p, err := r.prepare(ctx, plantID, &extraScenario{sc, startDay})`. Errors (including
+   `ErrNoData` and `store.ErrNotFound`) are returned unchanged.
+2. `baseline := Run(p.Base)` and `scenario := Run(*p.Extra)`. Set `WeatherIssuedAt` on both.
+3. Return `model.ScenarioSimulation{StartDay: startDay, Baseline: baseline, Scenario:
+   scenario, Comparison: Compare(baseline, scenario)}`.
+
+The caller makes sure `sc` is not active and doesn't share a profile with an active scenario
+(`08-api.md`).
+
+## Scenarios (`internal/forecast/scenario.go`, pure)
+
+A scenario (`02-data.md` § Scenario) adds one-off loads to a forecast. `scenario.go` is pure
+like `engine.go`: it imports only `model` and the standard library.
+
+### Resolving times
+
+```go
+// ScenarioDoneToleranceWh is how close to its target a profile run counts as done.
+const ScenarioDoneToleranceWh = 0.5
+
+// ResolvedLoad is one scenario load with absolute UTC times.
+type ResolvedLoad struct {
+    ScenarioID  string
+    LoadIndex   int       // index in Scenario.Loads
+    Name        string
+    Kind        string    // model.ScenarioLoadFixed or model.ScenarioLoadProfile
+    Start       time.Time // UTC
+    End         time.Time // fixed only
+    PowerW      float64   // fixed only: average W over [Start, End)
+    ProfileID   string    // profile only
+    TargetWh    float64   // profile only: Loads[i].EnergyWh
+    DeliveredWh float64   // profile only: energy delivered before Input.Start (set by the runner)
+}
+
+func ResolveScenario(sc model.Scenario, startDay string, loc *time.Location) ([]ResolvedLoad, error)
+```
+
+1. Parse `startDay` with `time.ParseInLocation("2006-01-02", startDay, loc)`. Return an error
+   if it fails. Let `y, m, d` be its date.
+2. For each load `i` (assume it's valid; return an error if a clock time doesn't parse):
+   - `startMin` = minutes of `Start`.
+     `start = time.Date(y, m, d+Day, 0, startMin, 0, 0, loc)`. `time.Date` normalizes
+     overflowing days and minutes.
+   - **fixed:** `endMin` = minutes of `End` (`"24:00"` = 1440). If `endMin > startMin`,
+     `end = time.Date(y, m, d+Day, 0, endMin, 0, 0, loc)`. Otherwise
+     `end = time.Date(y, m, d+Day+1, 0, endMin, 0, 0, loc)`.
+     `PowerW = *PowerW` if set, otherwise `*EnergyWh / end.Sub(start).Hours()`.
+   - **profile:** `TargetWh = *EnergyWh`, `ProfileID = ProfileID`.
+   - Store times in UTC. Set `ScenarioID = sc.ID`, `LoadIndex = i` and `Name`.
+
+Daylight saving needs no special handling: block lengths follow the wall clock, so a
+00:00–24:00 block on the day clocks go back lasts 25 hours.
+
+### Engine behaviour
+
+The engine changes are part of § Engine above (`runs`, `inRun`, pass −1, pass S and step 7).
+In short:
+
+- **Fixed loads** always run, like mandatory loads. They're spread over the steps they
+  overlap, in proportion to the overlap. They count in `fits` for later profiles, and they
+  appear in `ForecastStep.ScenarioLoadW`, not in `ProfileLoadW` or `Profiles`.
+- **Profile runs** use the profile's normal scheduling (hours, demand, min SOC, `fits`,
+  priority, flexible) from the step that contains `Start` until the target is reached. While
+  the run is in progress, the profile's daily `max_energy` is ignored and its demand is
+  clipped to the energy that's left. Before the run starts and after it ends, an enabled
+  profile behaves normally, and a disabled one is `scenario_inactive`.
+- The run's energy also counts in the profile's `EnergyTodayWh`. After the run ends on the
+  same day, `max_energy` therefore usually stops an enabled profile for the rest of that day.
+
+### Results
+
+`Forecast.Scenarios` has one `model.ScenarioLoadResult` per `ScenarioLoads` item, in input
+order:
+
+```go
+type ScenarioLoadResult struct {
+    ScenarioID  string     `json:"scenario_id"`
+    LoadIndex   int        `json:"load_index"`
+    Name        string     `json:"name"`
+    Kind        string     `json:"kind"`
+    ProfileID   string     `json:"profile_id"`   // "" for fixed loads
+    StartTime   time.Time  `json:"start_time"`
+    EndTime     *time.Time `json:"end_time"`     // see below
+    EnergyWh    float64    `json:"energy_wh"`    // fixed: PowerW × block hours; profile: TargetWh
+    DeliveredWh float64    `json:"delivered_wh"` // see below
+    Completed   bool       `json:"completed"`
+}
+```
+
+| Field | fixed | profile |
+|---|---|---|
+| `EndTime` | `End` | `completedAt`. If `DeliveredWh >= TargetWh − tolerance` already at the start, `Input.Start`. Otherwise `nil`. |
+| `DeliveredWh` | `fixedDelivered[i]` (energy inside the forecast) | `L.DeliveredWh + run.deliveredWh` |
+| `Completed` | there is at least one step, and `End` ≤ the end of the last step | `DeliveredWh >= TargetWh − tolerance` |
+
+For an ignored duplicate profile load (see `runs`), report `DeliveredWh = L.DeliveredWh`,
+`Completed = false` and `EndTime = nil`.
+
+### Comparison
+
+```go
+func Compare(baseline, scenario model.Forecast) model.ScenarioComparison
+```
+
+```go
+type ScenarioComparison struct {
+    Baseline      ForecastOutcome      `json:"baseline"`
+    Scenario      ForecastOutcome      `json:"scenario"`
+    NewEvents     []Event              `json:"new_events"`
+    ProfileEnergy []ProfileEnergyDelta `json:"profile_energy"`
+}
+
+type ForecastOutcome struct {
+    MinSOCPct      float64    `json:"min_soc_pct"`
+    MinSOCTime     *time.Time `json:"min_soc_time"`
+    EndSOCPct      float64    `json:"end_soc_pct"`
+    BatteryEmptyAt *time.Time `json:"battery_empty_at"`
+    UnmetWh        float64    `json:"unmet_wh"`
+    CurtailedWh    float64    `json:"curtailed_wh"`
+}
+
+type ProfileEnergyDelta struct {
+    ProfileID  string  `json:"profile_id"`
+    BaselineWh float64 `json:"baseline_wh"`
+    ScenarioWh float64 `json:"scenario_wh"`
+}
+
+type ScenarioSimulation struct {
+    StartDay   string             `json:"start_day"`
+    Baseline   Forecast           `json:"baseline"`
+    Scenario   Forecast           `json:"scenario"`
+    Comparison ScenarioComparison `json:"comparison"`
+}
+```
+
+These types live in `internal/model/scenario.go`. Compute each `ForecastOutcome` from one
+forecast:
+
+- `MinSOCPct`: the smallest `StateOfChargeEndPct` over the steps. `MinSOCTime` = the end of
+  that step (`Time + StepHours`). On a tie, use the earliest step. If `StartSOCPct` is lower
+  than every step's end, or there are no steps, use `StartSOCPct` and
+  `MinSOCTime = nil`.
+- `EndSOCPct`: the last step's `StateOfChargeEndPct`, or `StartSOCPct` when there are no
+  steps.
+- `BatteryEmptyAt`: the `Time` of the first event with type `battery_empty`, or `nil`.
+- `UnmetWh = Σ UnmetW × StepHours` and `CurtailedWh = Σ CurtailedW × StepHours`.
+
+`NewEvents` is the scenario's events whose key `type|profile_id|local_day` doesn't appear
+among the baseline events, in the scenario's event order. It's never nil.
+
+`ProfileEnergy`: for every profile ID that appears in any step's `Profiles` of either
+forecast, sum `PowerW × StepHours` over each forecast. Keep entries where
+`|ScenarioWh − BaselineWh| >= 1`. Sort by `ScenarioWh − BaselineWh` ascending (the biggest
+loss first), then by profile ID. It's never nil.
+
+### Activation
+
+An active scenario (`activation != nil`) is part of the plant's real forecast:
+
+- The runner resolves it with `activation.start_day` on every run and adds its loads to the
+  engine input (§ prepare).
+- A profile run's energy before `t0` comes from `profile_state_log`, integrated from the
+  run's start time. So progress carries over between forecast runs, and a profile with a
+  load controller uses its measured state.
+- Load controllers switch profile runs like any profile, because the decision is in
+  `Steps[0].Profiles`. Fixed loads are never switched; the user runs them by hand.
+- Alerts are raised from the real forecast as usual, so an activated hot tub that would
+  empty the battery raises `battery_empty`.
+- When every fixed load has ended and every profile run has reached its target, the runner
+  deactivates the scenario and sets `finished_at` (§ run, step 7). A run that never reaches
+  its target stays active until the user deactivates it.
+
+**Known limitation.** Fixed loads have no on/off history, so their real consumption ends up
+in the learned base load, like profiles without a load controller.

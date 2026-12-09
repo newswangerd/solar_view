@@ -47,6 +47,24 @@ a database use `store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))`.
   - `ExpiresAt` set → nil persists as nil.
   - `DeleteOAuthToken` removes the row, and calling it again returns nil.
   - `DeletePluginInstance` cascades to the token row.
+- Scenarios (`TestScenarioRoundTrip`, `TestScenarioActivation`):
+  - `CreateScenario` with two loads, one fixed load with `power_w: 800, energy_wh: null` and
+    one profile load with `power_w: null, energy_wh: 50000`, then `GetScenario` returns
+    equal values. The nil pointers stay nil, `activation` is nil and `finished_at` is nil.
+  - `UpdateScenario` changes the name and replaces the loads with one load. `GetScenario`
+    shows the change, and `created_at` is unchanged.
+  - `ListScenarios` returns `"b"`, `"A"`, `"c"` (created in that order) as `A, b, c`.
+  - `SetScenarioActivation(id, &{StartDay: "2026-12-09", ActivatedAt: t}, nil)` → `GetScenario`
+    has that activation, and `ActiveScenarios` returns only this scenario of the plant's two.
+  - `SetScenarioActivation(id, nil, &t2)` → `activation` is nil, `finished_at` = `t2`, and
+    `ActiveScenarios` is empty. A later `SetScenarioActivation(id, &a, nil)` clears
+    `finished_at` again.
+  - `ScenariosUsingProfile(plant, "p1")` returns only the scenarios with a profile load for
+    `p1`.
+  - `DeleteScenario` removes it, and a second call returns `ErrNotFound`.
+  - `DeletePlant` cascades to the plant's scenarios (add to `TestDeletePlantCascades`).
+  - `GetForecast` on a stored forecast without a `scenarios` key returns `Scenarios` = `[]`
+    (non-nil).
 
 ## profile/builtin (exists in the boilerplate)
 
@@ -79,6 +97,33 @@ a database use `store.Open(ctx, filepath.Join(t.TempDir(), "test.db"))`.
     `LoadProfile.Validate()`; the draft's `power_expression` is byte-for-byte identical to
     the template's; `config` holds the filled values and `config_schema` the template's.
 
+## model: scenarios (`internal/model/model_test.go`, `TestScenarioValidate`)
+
+A valid base scenario: name `"Hot tub night"` with the two fixed loads from `02-data.md`
+(day 0 17:00–23:00 at 800 W, day 1 09:00–10:30 at 3000 W) → no errors. Also valid: a profile
+load `{kind:"profile", name:"EV", day:0, start:"14:00", end:"", energy_wh:50000,
+profile_id:"p1"}`, and a fixed load `00:00`–`24:00` with `energy_wh: 24000`.
+
+Each row below changes the base scenario and expects **exactly** these keys. An "added" profile
+load is the valid profile load above with only the stated change.
+
+| Change | Expected keys |
+|---|---|
+| `name = "  "` | `name` |
+| `loads = []` | `loads` |
+| `loads[0].kind = "x"` | `loads[0].kind` |
+| `loads[0].day = 14` | `loads[0].day` |
+| `loads[0].start = "24:00"` | `loads[0].start` |
+| `loads[0].end = "17:00"` | `loads[0].end` |
+| `loads[0].energy_wh = 1000` (with `power_w` still set) | `loads[0].power_w` |
+| `loads[0].power_w = null` (neither set) | `loads[0].power_w` |
+| `loads[0].power_w = 0` | `loads[0].power_w` |
+| `loads[0].profile_id = "p1"` | `loads[0].profile_id` |
+| add a profile load without `profile_id` | `loads[2].profile_id` |
+| add a profile load without `energy_wh` | `loads[2].energy_wh` |
+| add a profile load with `end = "10:00"` and `power_w = 5` | `loads[2].end`, `loads[2].power_w` |
+| add two profile loads for `p1` | `loads[3].profile_id` |
+
 ## forecast engine (M7)
 
 Build scenarios with synthetic weather, so the engine doesn't depend on solar math details.
@@ -109,6 +154,73 @@ chosen so `tCell = 25`, so PV W = POA. Use `step_minutes = 60` and `horizon_hour
 | Curtailment event | PV 5000, base 0, soc 100 | one `curtailment` event per local day |
 | Built-in base load | `BaseLoad` = 500 every hour, plus an enabled `constant-base-load` with `power_w` 200 | every step `BaseLoadW` = 200 (learned value ignored); the profile's decision is `Running`, `PowerW` 200, reason `mandatory`; `ProfileLoadW` excludes it |
 | Mandatory load never blocked | a test-only mandatory `load` built-in of 4000 W registered in the test, max output 3000 | reason `mandatory`; `UnmetW` > 0; no `profile_blocked` event for it |
+
+### Scenarios (`internal/forecast/scenario_test.go`)
+
+**`ResolveScenario`**, plant zone `America/Denver` (UTC−7 in December, UTC−6/−7 around
+2026-11-01). Each load is resolved on its own:
+
+| Start day | Load | Expected |
+|---|---|---|
+| `2026-12-09` | fixed, day 0, 17:00–23:00, `power_w` 800 | Start `2026-12-10T00:00:00Z`, End `2026-12-10T06:00:00Z`, PowerW 800 |
+| `2026-12-09` | fixed, day 1, 09:00–10:30, `power_w` 3000 | Start `2026-12-10T16:00:00Z`, End `2026-12-10T17:30:00Z` |
+| `2026-12-09` | fixed, day 0, 22:00–02:00, `energy_wh` 4000 | Start `2026-12-10T05:00:00Z`, End `2026-12-10T09:00:00Z`, PowerW 1000 |
+| `2026-12-09` | fixed, day 0, 00:00–24:00, `energy_wh` 24000 | Start `2026-12-09T07:00:00Z`, End `2026-12-10T07:00:00Z`, PowerW 1000 |
+| `2026-11-01` | fixed, day 0, 00:00–24:00, `energy_wh` 25000 | End − Start = 25 h, PowerW 1000 |
+| `2026-12-09` | profile, day 0, 14:00, `energy_wh` 50000, `profile_id` `p1` | Start `2026-12-09T21:00:00Z`, TargetWh 50000, ProfileID `p1`, LoadIndex 0 |
+| `2026-13-01` | any | error |
+
+**Engine with scenario loads.** Use the engine test setup above (`testPlant()`, UTC,
+t0 = `2026-06-21T00:00:00Z`, 60-minute steps, 24 h, PV 0 unless stated, base 0, soc 80).
+Fixed loads have `ScenarioID "s1"` and `LoadIndex` = their position.
+
+| Scenario | Setup | Assert |
+|---|---|---|
+| Fixed block | fixed `[t0+2h, t0+4h)`, 1000 W | `ScenarioLoadW` is 1000 at steps 2 and 3 and 0 elsewhere. `ProfileLoadW` is 0 and `LoadPowerW` is 1000 at steps 2–3. Step 3 `StateOfChargeEndPct` = 60. `Scenarios[0]`: `EnergyWh` 2000, `DeliveredWh` 2000, `Completed` true, `EndTime` = t0+4h |
+| Partial overlap | fixed `[t0+30m, t0+90m)`, 2000 W | `ScenarioLoadW` is 1000 at steps 0 and 1 |
+| Fixed takes power first | max output 3000; fixed `[t0, t0+1h)` 2500 W; enabled flexible profile A `"1000"` | step 0: A `blocked`, one `profile_blocked` event. Step 1: A `running` |
+| Fixed never blocked | max discharge 1000; fixed `[t0, t0+1h)` 3000 W | step 0 `UnmetW` = 2000 |
+| Profile run | **disabled** flexible profile EV `"2000"`; profile load Start t0, TargetWh 5000 | `PowerW` 2000, 2000, 1000 at steps 0–2 (reason `running`). Step 3 reason `scenario_inactive`, not running. `Scenarios[0]`: `DeliveredWh` 5000, `Completed` true, `EndTime` t0+3h |
+| Run ignores daily max | **enabled** profile `"1000"` with `max_energy` 2000 Wh/day; run Start t0, TargetWh 5000 | running with 1000 W at steps 0–4, `EndTime` t0+5h. Step 5 reason `energy_limit` |
+| Run not started | disabled profile `"2000"`; run Start t0+3h, TargetWh 5000 | steps 0–2 `scenario_inactive`; step 3 `running` |
+| Delivered before t0 | disabled profile `"2000"`; run Start t0−2h, TargetWh 5000, DeliveredWh 4000 | step 0 `PowerW` 1000; `Scenarios[0]`: `DeliveredWh` 5000, `EndTime` t0+1h |
+| Not finished | disabled profile `"1000"`; run Start t0, TargetWh 100000 | running at all 24 steps; `Completed` false, `EndTime` nil, `DeliveredWh` 24000 |
+| Run follows hours | horizon 48 h with 48 h of weather; disabled profile `"2000"` with hours 10:00–12:00; run Start t0, TargetWh 5000 | step 0 reason `outside_hours`; steps 10 and 11 `PowerW` 2000; step 34 `PowerW` 1000; step 35 `scenario_inactive`; `EndTime` = `2026-06-22T11:00:00Z` |
+| No scenarios | any existing test | `Scenarios` is non-nil and empty |
+
+**`Compare`.** Build both forecasts by hand: t0 = `2026-06-21T00:00:00Z`, three 1-hour
+steps, `StartSOCPct` 90.
+
+- Baseline: `StateOfChargeEndPct` 80, 70, 60. Profile A runs at 2000 W in steps 0 and 1, and
+  profile B at 500 W in step 0. Events: `curtailment` at t0 (local day `2026-06-21`).
+- Scenario: `StateOfChargeEndPct` 70, 50, 10, and `UnmetW` 0, 0, 500. Profile A runs at
+  1000 W in step 0 only, and B at 500 W in step 0. Events: the same `curtailment`, plus
+  `battery_empty` at t0+2h.
+
+Expected:
+- Baseline: `MinSOCPct` 60, `MinSOCTime` t0+3h, `EndSOCPct` 60, `BatteryEmptyAt` nil,
+  `UnmetWh` 0.
+- Scenario: `MinSOCPct` 10, `MinSOCTime` t0+3h, `EndSOCPct` 10, `BatteryEmptyAt` t0+2h,
+  `UnmetWh` 500.
+- `NewEvents` = only the `battery_empty` event.
+- `ProfileEnergy` = `[{A, 4000, 1000}]` (B is unchanged, so it's left out).
+- `Compare` of two forecasts with no steps: `MinSOCPct = EndSOCPct = StartSOCPct`,
+  `MinSOCTime` nil, and `NewEvents` and `ProfileEnergy` are non-nil and empty.
+
+### Runner with scenarios (`internal/forecast/runner_scenario_test.go`)
+
+Use a real store in a temp dir. Set up a UTC plant (1000 W array, capacity 10000 Wh, reserve
+10, PV from weather with GHI 0), a plant snapshot at `now − 1 min` with SOC 80, and 48 hourly
+forecast weather rows from `t0 − 1h`. Fix `runner.Now` to `2026-06-21T12:30:00Z`, so t0 =
+12:00. Profile EV is regular, **disabled**, flexible, with power `"2000"` and no hours.
+Alerts and Controller are nil.
+
+| Test | Setup | Assert |
+|---|---|---|
+| Progress carries over | Scenario active with start day `2026-06-21` and one profile load: day 0, start `10:00`, EV, 5000 Wh. Engine log row at `10:00` running with `power_w` 2000. | `RunNow` → step 0 EV `PowerW` 1000. `Scenarios[0]`: `DeliveredWh` 5000, `Completed` true. The scenario is still active afterwards. |
+| Finished run deactivates | Same, but the profile load starts at `09:00` and the log row is at `09:00` (6000 Wh delivered by t0) | `RunNow` → `Scenarios` is empty and step 0 has no EV decision. `GetScenario` has `activation` nil and `finished_at` = now. The latest EV engine log row is `running = false`. |
+| Fixed block in the past finishes | Active scenario with one fixed load, day 0, 08:00–09:00, 1000 W | Deactivated after `RunNow`, with `finished_at` set |
+| Simulate writes nothing | Inactive scenario with a fixed load, day 0, 13:00–15:00, 2000 W; start day `2026-06-21` | `Simulate` → `Baseline.Steps[1].ScenarioLoadW` = 0, `Scenario.Steps[1].ScenarioLoadW` = 2000, `Comparison.Scenario.MinSOCPct` < `Comparison.Baseline.MinSOCPct`. Afterwards `GetForecast` returns `ErrNotFound` (nothing saved), and the profile state log is still empty. |
 
 ## baseload and calibration (M10)
 
@@ -310,3 +422,27 @@ Use `httptest.NewServer` with the full handler and a temp store.
   - `GET …/oauth` for an `open-meteo` instance → 400 `bad_request`.
   - `GET …/oauth` for an unknown ID → 404.
   - Without a session: `POST …/oauth/start` → 401, and `GET /api/oauth/callback` → not 401.
+
+- **Scenarios** (`internal/api/scenario_test.go`). Create a plant (UTC) with one regular,
+  disabled profile `EV` (`"2000"`) and a built-in `constant-base-load` profile.
+  - `POST …/scenarios` with the hot tub loads → 201. `GET …/scenarios` has 1 entry with
+    `activation: null`.
+  - A second create with the same name in another case (`"HOT TUB NIGHT"`) → 400 with
+    `fields.name`.
+  - A fixed load with both `power_w` and `energy_wh` → 400 with `fields["loads[0].power_w"]`.
+  - A profile load with an unknown `profile_id` → 400 with
+    `fields["loads[0].profile_id"] = "does not exist"`. With the built-in profile's ID →
+    `"must be a regular load profile"`.
+  - Scenario `EV full` with a profile load for `EV`: `DELETE /api/load-profiles/<EV>` →
+    409 `in_use` with `fields.references = "scenario:EV full"`, and the profile still
+    exists.
+  - `simulate` before any snapshot → 404 `no_data`. After inserting a snapshot and 48 h of
+    weather → 200, where `scenario.scenarios` has one entry per load, `baseline.scenarios`
+    is `[]`, and `comparison.new_events` is an array.
+  - `simulate` with `start_day` yesterday or `"2026-02-30"` → 400 with `fields.start_day`.
+  - `activate` with no body → 200 with `activation.start_day` = today (UTC). `activate`
+    again → 409 `conflict`. `PUT` → 409 `conflict`. `simulate` → 409 `conflict`.
+  - A second scenario with a profile load for `EV`: `activate` → 409 `conflict` with a
+    message containing `"EV"` and `"EV full"`.
+  - `deactivate` → 200 with `activation: null`. `deactivate` again → 200.
+  - `DELETE /api/scenarios/<id>` → 204, then `GET` → 404.

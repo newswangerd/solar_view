@@ -21,6 +21,9 @@ your loads you can afford to run.
   heater, washing machine or space heater: when each one is allowed to run, how much power it
   needs, and how important it is. Solar View works out when each one can run, and warns you
   when something won't fit.
+- **Answers "what if?"** Save one-off scenarios, such as "hot tub tonight", "dryer this
+  afternoon" or "charge the car by 50 kWh". Simulate one to see whether your battery will last
+  the week and when the car will be full, then activate it to add it to the plan.
 - **Switches loads for you (optional).** A load can be linked to a smart plug, relay or home
   automation URL, so it's turned on and off to match the plan.
 - **Warns you early.** You get alerts when the battery is predicted to run empty, when a load

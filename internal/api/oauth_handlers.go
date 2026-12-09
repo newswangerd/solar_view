@@ -72,6 +72,8 @@ func (s *Server) startInstanceOAuth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"authorize_url": authorizeURL})
 }
 
+// DECISION: 08-api.md fixes fields.redirect_url for complete failures but not
+// the top-level message; use one consistent message for all of them.
 func (s *Server) completeInstanceOAuth(w http.ResponseWriter, r *http.Request) {
 	inst, ok := s.loadOAuthInstance(w, r)
 	if !ok {
@@ -108,6 +110,8 @@ func (s *Server) completeInstanceOAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := s.OAuth.Complete(r.Context(), inst.ID, state, code); err != nil {
 		switch {
+		// DECISION: the general instance-endpoint rule maps a missing/unsupported
+		// plugin to 400, so do that here too and fall through to the complete list.
 		case errors.Is(err, plugin.ErrOAuthNotSupported):
 			writeError(w, http.StatusBadRequest, "bad_request", "plugin does not use oauth", nil)
 		case errors.Is(err, plugin.ErrOAuthStateInvalid):

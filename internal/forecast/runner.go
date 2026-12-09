@@ -229,24 +229,37 @@ func (r *Runner) run(ctx context.Context, plantID string) (model.Forecast, error
 		return model.Forecast{}, err
 	}
 
+	scenarioDelivered := make(map[string]float64)
+	for _, p := range profiles {
+		if p.Scenario == nil {
+			continue
+		}
+		v, err := r.deliveredWh(ctx, p.ID, p.Scenario.StartAt.UTC(), t0)
+		if err != nil {
+			return model.Forecast{}, fmt.Errorf("computing scenario progress: %w", err)
+		}
+		scenarioDelivered[p.ID] = v
+	}
+
 	calibration := plant.CalibrationFactor
 	if calibration == 0 {
 		calibration = 1
 	}
 	f := Run(Input{
-		Plant:           plant,
-		Profiles:        profiles,
-		Powers:          powers,
-		Builtins:        builtins,
-		Start:           t0,
-		StartSOC:        snap.StateOfChargePct,
-		Weather:         weather,
-		BaseLoad:        blResult.HourW,
-		InitialProfiles: initial,
-		InitialSnow:     initialSnow,
-		Calibration:     calibration,
-		GeneratedAt:     now,
-		Stale:           stale,
+		Plant:               plant,
+		Profiles:            profiles,
+		Powers:              powers,
+		Builtins:            builtins,
+		ScenarioDeliveredWh: scenarioDelivered,
+		Start:               t0,
+		StartSOC:            snap.StateOfChargePct,
+		Weather:             weather,
+		BaseLoad:            blResult.HourW,
+		InitialProfiles:     initial,
+		InitialSnow:         initialSnow,
+		Calibration:         calibration,
+		GeneratedAt:         now,
+		Stale:               stale,
 	})
 
 	// Greatest issued_at among the forecast weather rows used.
@@ -338,6 +351,22 @@ func (r *Runner) initialProfiles(ctx context.Context, profiles []model.LoadProfi
 		out[p.ID] = init
 	}
 	return out, nil
+}
+
+// deliveredWh returns the energy the profile used in [from, to), from profile_state_log.
+func (r *Runner) deliveredWh(ctx context.Context, profileID string, from, to time.Time) (float64, error) {
+	if !to.After(from) {
+		return 0, nil
+	}
+	rows, err := r.Store.ProfileStates(ctx, profileID, "", from.Add(-7*24*time.Hour), to.Add(time.Millisecond))
+	if err != nil {
+		return 0, err
+	}
+	engineRows, err := r.Store.ProfileStates(ctx, profileID, "engine", from.Add(-7*24*time.Hour), to.Add(time.Millisecond))
+	if err != nil {
+		return 0, err
+	}
+	return baseload.Integrate(rows, engineRows, from, to), nil
 }
 
 func (r *Runner) logDecisions(ctx context.Context, profiles []model.LoadProfile, f model.Forecast, now time.Time) error {

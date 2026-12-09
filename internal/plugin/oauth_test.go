@@ -107,7 +107,8 @@ func newOAuthEnv(t *testing.T, extraOAuth string, cfg map[string]any) *oauthEnv 
       %s
     }
   },
-  fetch() { return []; }
+  fetch() { return []; },
+  test() { return oauth.accessToken(); }
 };`, oauthTestSchema, ts.srv.URL+"/token", extraOAuth)
 	writePlugin(t, dir, "oauth-test", src)
 	reg := NewRegistry(dir, nil, testLogger())
@@ -527,6 +528,78 @@ func TestOAuthAccessToken(t *testing.T) {
 		}
 		if _, ok, _ := e.st.GetOAuthToken(ctx, e.inst.ID); !ok {
 			t.Fatal("token row removed when there was no refresh token")
+		}
+	})
+}
+
+func TestOAuthHostAPI(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("access token and refresh", func(t *testing.T) {
+		dir := t.TempDir()
+		writePlugin(t, dir, "tok", pluginSource("tok", "1.0.0", "inverter",
+			`fetch() { return []; }, test() { return [oauth.accessToken(), oauth.refresh()]; }`))
+		reg := NewRegistry(dir, nil, testLogger())
+		reg.LoadAll(ctx)
+		rt := NewRuntime(testLogger())
+		res, _, err := rt.Call(ctx, CallRequest{
+			Plugin: reg.Get("tok"), InstanceID: "i1", Function: "test",
+			AccessToken: func(ctx context.Context, force bool) (string, error) {
+				if force {
+					return "tok-forced", nil
+				}
+				return "tok", nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, ok := res.([]any)
+		if !ok || len(list) != 2 || list[0] != "tok" || list[1] != "tok-forced" {
+			t.Fatalf("result = %#v", res)
+		}
+	})
+
+	t.Run("no oauth manifest block", func(t *testing.T) {
+		dir := t.TempDir()
+		writePlugin(t, dir, "tok", pluginSource("tok", "1.0.0", "inverter",
+			`fetch() { return []; }, test() { return oauth.accessToken(); }`))
+		reg := NewRegistry(dir, nil, testLogger())
+		reg.LoadAll(ctx)
+		rt := NewRuntime(testLogger())
+		_, _, err := rt.Call(ctx, CallRequest{
+			Plugin: reg.Get("tok"), InstanceID: "i1", Function: "test",
+		})
+		if err == nil || !strings.Contains(err.Error(), "this plugin does not declare oauth in its manifest") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("not available while loading", func(t *testing.T) {
+		dir := t.TempDir()
+		src := pluginSource("early", "1.0.0", "inverter", `fetch() { return []; }`) + "\noauth.accessToken();"
+		writePlugin(t, dir, "early", src)
+		reg := NewRegistry(dir, nil, testLogger())
+		reg.LoadAll(ctx)
+		p := reg.Get("early")
+		if p == nil || p.Err == nil || !strings.Contains(p.Err.Error(), "not available while loading") {
+			t.Fatalf("err = %v", p.Err)
+		}
+	})
+
+	t.Run("host test uses the stored token", func(t *testing.T) {
+		e := newOAuthEnv(t, "", nil)
+		e.connect(t)
+		host := &Host{
+			Registry: e.reg, Runtime: NewRuntime(testLogger()),
+			Store: e.st, Box: e.box, Log: testLogger(), OAuth: e.o,
+		}
+		res, err := host.Test(ctx, e.inst, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res != "at1" {
+			t.Fatalf("result = %#v", res)
 		}
 	})
 }

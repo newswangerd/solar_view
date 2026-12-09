@@ -30,6 +30,7 @@ type Host struct {
 	Store    *store.Store
 	Box      *secrets.Box
 	Alerts   AlertRaiser // may be nil until wired
+	OAuth    *OAuth      // may be nil in tests
 	Log      *slog.Logger
 	Now      func() time.Time
 }
@@ -63,7 +64,7 @@ func (h *Host) prepare(inst model.PluginInstance, wantType string) (*LoadedPlugi
 }
 
 func (h *Host) invoke(ctx context.Context, inst model.PluginInstance, p *LoadedPlugin, fn string, config map[string]any, secretValues map[string]string, args any, optional bool) (any, bool, error) {
-	res, found, err := h.Runtime.Call(ctx, CallRequest{
+	req := CallRequest{
 		Plugin:     p,
 		InstanceID: inst.ID,
 		Function:   fn,
@@ -71,7 +72,13 @@ func (h *Host) invoke(ctx context.Context, inst model.PluginInstance, p *LoadedP
 		Secrets:    secretValues,
 		Args:       args,
 		Optional:   optional,
-	})
+	}
+	if h.OAuth != nil && p.Manifest.OAuth != nil {
+		req.AccessToken = func(ctx context.Context, force bool) (string, error) {
+			return h.OAuth.AccessToken(ctx, inst, force)
+		}
+	}
+	res, found, err := h.Runtime.Call(ctx, req)
 	h.recordResult(ctx, inst, err)
 	return res, found, err
 }

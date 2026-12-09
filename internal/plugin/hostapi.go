@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,14 +18,15 @@ import (
 
 // hostEnv is everything the host API needs for one call.
 type hostEnv struct {
-	ctx        context.Context
-	loading    bool // manifest loading: http/secrets/cache throw "not available while loading"
-	pluginName string
-	instanceID string
-	secrets    map[string]string
-	cache      *instanceCache
-	rt         *Runtime
-	log        *slog.Logger
+	ctx         context.Context
+	loading     bool // manifest loading: http/secrets/cache throw "not available while loading"
+	pluginName  string
+	instanceID  string
+	secrets     map[string]string
+	cache       *instanceCache
+	rt          *Runtime
+	log         *slog.Logger
+	accessToken func(ctx context.Context, force bool) (string, error)
 }
 
 // installHostAPI defines module/exports, console, log, http, secrets and
@@ -144,6 +146,30 @@ func installHostAPI(vm *goja.Runtime, env hostEnv) error {
 		return goja.Undefined()
 	})
 	_ = vm.Set("cache", cacheObj)
+
+	oauthObj := vm.NewObject()
+	oauthFn := func(name string, force bool) func(goja.FunctionCall) goja.Value {
+		return func(call goja.FunctionCall) goja.Value {
+			if env.loading {
+				return notAvailable("oauth." + name)
+			}
+			if env.accessToken == nil {
+				panic(vm.NewGoError(errors.New("this plugin does not declare oauth in its manifest")))
+			}
+			ctx := env.ctx
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			tok, err := env.accessToken(ctx, force)
+			if err != nil {
+				panic(vm.NewGoError(err))
+			}
+			return vm.ToValue(tok)
+		}
+	}
+	_ = oauthObj.Set("accessToken", oauthFn("accessToken", false))
+	_ = oauthObj.Set("refresh", oauthFn("refresh", true))
+	_ = vm.Set("oauth", oauthObj)
 
 	return nil
 }

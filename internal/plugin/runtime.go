@@ -49,13 +49,14 @@ func NewRuntime(log *slog.Logger) *Runtime {
 
 // CallRequest describes one plugin function call.
 type CallRequest struct {
-	Plugin     *LoadedPlugin
-	InstanceID string
-	Function   string            // "fetch", "apply", "read", "send", "test"
-	Config     map[string]any    // secrets removed
-	Secrets    map[string]string // for secrets.get
-	Args       any               // JSON-serializable
-	Optional   bool              // if true and the function is missing, return (nil, false, nil)
+	Plugin      *LoadedPlugin
+	InstanceID  string
+	Function    string            // "fetch", "apply", "read", "send", "test"
+	Config      map[string]any    // secrets removed
+	Secrets     map[string]string // for secrets.get
+	Args        any               // JSON-serializable
+	Optional    bool              // if true and the function is missing, return (nil, false, nil)
+	AccessToken func(ctx context.Context, force bool) (string, error)
 }
 
 // Call runs a plugin function and returns its exported result.
@@ -89,13 +90,14 @@ func (rt *Runtime) Call(ctx context.Context, req CallRequest) (result any, found
 	}()
 
 	env := hostEnv{
-		ctx:        callCtx,
-		pluginName: req.Plugin.Name,
-		instanceID: req.InstanceID,
-		secrets:    req.Secrets,
-		cache:      rt.cacheFor(req.InstanceID),
-		rt:         rt,
-		log:        rt.Log,
+		ctx:         callCtx,
+		pluginName:  req.Plugin.Name,
+		instanceID:  req.InstanceID,
+		secrets:     req.Secrets,
+		cache:       rt.cacheFor(req.InstanceID),
+		rt:          rt,
+		log:         rt.Log,
+		accessToken: req.AccessToken,
 	}
 	if err := installHostAPI(vm, env); err != nil {
 		return nil, false, err

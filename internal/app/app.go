@@ -84,6 +84,8 @@ func Run(ctx context.Context, cfg config.Config, version string, log *slog.Logge
 	runtime := plugin.NewRuntime(log)
 	registry.Runtime = runtime
 	host := &plugin.Host{Registry: registry, Runtime: runtime, Store: st, Box: box, Log: log, Now: time.Now}
+	oauth := plugin.NewOAuth(registry, st, box, log)
+	host.OAuth = oauth
 	registry.LoadAll(ctx)
 	reconciled := map[string]bool{}
 	for _, p := range registry.List() {

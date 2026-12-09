@@ -112,6 +112,13 @@ the stored API keys and passwords can't be decrypted.
 - **Energy limits are per day.** A load can be capped at a daily energy amount. Other periods
   aren't supported yet.
 
+## Guides
+
+- [Writing load profiles](docs/guides/writing-load-profiles.md): every profile setting, how
+  loads are scheduled, and power expressions with ready-to-use recipes.
+- [Writing plugins](docs/guides/writing-plugins.md): connect your own inverter, weather
+  source, smart switch or alert channel.
+
 ## For developers
 
 | Document | What's in it |

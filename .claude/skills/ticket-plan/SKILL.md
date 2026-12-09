@@ -6,9 +6,9 @@ argument-hint: <ticket id (e.g. 2026-12-09.battery-temp), slug, path, or title w
 
 # Plan ticket $ARGUMENTS
 
-You are the **planner**. DeepSeek, a capable but literal-minded model, will implement your
-plan without being able to ask you anything. Anything you leave vague, it will guess.
-Decide everything here.
+You are the **planner**. Another agent, possibly a different model with none of your
+context, will implement your plan without being able to ask you anything. Anything you leave
+vague, it will guess. Decide everything here.
 
 ## 1. Find the ticket
 
@@ -91,5 +91,5 @@ Guidelines for the plan:
    with `git add <paths>`. Don't use `git add -A`.
 3. Commit with the subject `2026-12-09.battery-temp: plan` (use the ticket's own ID). Add a body that lists the spec files you changed.
 4. Tell the user, briefly: the plan summary, any decisions you made that they should check, and
-   the instruction to give DeepSeek:
-   > Implement `tickets/2026-12-09.battery-temp.md` following AGENTS.md.
+   the next step:
+   > `/ticket-implement 2026-12-09.battery-temp`, or tell any agent: "Implement `tickets/2026-12-09.battery-temp.md` following AGENTS.md."

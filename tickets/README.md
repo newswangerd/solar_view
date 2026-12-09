@@ -31,15 +31,16 @@ To create one without prompts (for scripts, or an agent creating a ticket for yo
 `make ticket ID=battery-temp TITLE="Show battery temperature on the dashboard"`. Agents must
 ask you for the ID instead of inventing one.
 
-Fill in `## Request`. Then run the steps:
+Fill in `## Request`. Then run the steps. Use any agent or model for any step, and mix them
+as you like. In agents with skills, use the slash command. Otherwise, give the plain instruction.
 
-| Step | Run |
-|---|---|
-| Plan | In Claude Code: `/ticket-plan 2026-12-09.battery-temp` |
-| Implement | In the DeepSeek agent: *"Implement tickets/2026-12-09.battery-temp.md following AGENTS.md."* |
-| Review | In Claude Code: `/ticket-review 2026-12-09.battery-temp` |
-| Fix | In the DeepSeek agent: *"Address the latest review in tickets/2026-12-09.battery-temp.md following AGENTS.md."* |
-| Close | In Claude Code: `/ticket-close 2026-12-09.battery-temp` (or let `/ticket-review` close it when the review is clean) |
+| Step | Slash command | Plain instruction |
+|---|---|---|
+| Plan | `/ticket-plan battery-temp` | *"Plan tickets/2026-12-09.battery-temp.md following AGENTS.md."* |
+| Implement | `/ticket-implement battery-temp` | *"Implement tickets/2026-12-09.battery-temp.md following AGENTS.md."* |
+| Review | `/ticket-review battery-temp` | *"Review tickets/2026-12-09.battery-temp.md following AGENTS.md."* |
+| Fix | `/ticket-implement battery-temp` | *"Address the latest review in tickets/2026-12-09.battery-temp.md following AGENTS.md."* |
+| Close | `/ticket-close battery-temp` (a clean review closes the ticket automatically) | *"Close tickets/2026-12-09.battery-temp.md following AGENTS.md."* |
 
 ## Finding a ticket
 

@@ -6,7 +6,7 @@ argument-hint: <ticket id (e.g. 2026-12-09.battery-temp), slug, path, or title w
 
 # Review ticket $ARGUMENTS
 
-You are the **reviewer**. Your feedback goes to DeepSeek, which will follow it literally.
+You are the **reviewer**. Your feedback goes to the implementer, which may be another model with none of your context and will follow it literally.
 Every item must be self-contained and specific. Don't edit code yourself unless the user
 asks you to.
 
@@ -96,10 +96,10 @@ maintainability or test-gap issue. **nit** is optional for the implementer.
 
 - **Any must-fix or should-fix items:** set `status: changes-requested`. Commit only the
   ticket file (plus any spec/plan fixes) with the subject `2026-12-09.battery-temp: review N`. Tell the user
-  the item count and key issues, and give them the instruction for DeepSeek:
-  > Address the latest review in `tickets/2026-12-09.battery-temp.md` following AGENTS.md.
+  the item count and key issues, and give them the next step:
+  > `/ticket-implement 2026-12-09.battery-temp`, or tell any agent: "Address the latest review in `tickets/2026-12-09.battery-temp.md` following AGENTS.md."
 - **No must-fix or should-fix items:** commit the review as above, then continue straight
   into the `/ticket-close` procedure in `.claude/skills/ticket-close/SKILL.md`.
 - **If this is round 3 or later and the same problems keep coming back**, tell the user. The
   plan may be underspecified, or the task may be beyond the implementer. Suggest either
-  re-planning or having Claude make the fix directly.
+  re-planning, or switching to a different implementer (another agent or model) for this ticket.

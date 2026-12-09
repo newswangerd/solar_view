@@ -6,6 +6,24 @@ spec changes, and how to find its commits.
 
 <!-- new entries go below this line -->
 
+## 2026-12-09 — Event Planning
+
+Load profiles can be scenarios: one-off runs such as a hot tub tonight, a dryer today or an EV
+charge until 50 kWh. They run in the main forecast and stop by themselves at their end time or
+energy target.
+
+- The profile form has a **Scenario** section (start, optional end, optional energy target).
+  The profile list shows a Scenario badge, the scenario's run line and a **Copy as scenario**
+  button.
+- The dashboard has a **Scenarios** card showing energy delivered, the target and the finish
+  time. The schedule grid shows new `scenario_not_started` and `scenario_finished` reasons.
+- `LoadProfile.scenario {start_at, end_at, energy_wh}`, stored with the profile. There's
+  no new table. Built-in profiles can't be scenarios.
+- Forecasts gain `scenarios[]` (`delivered_wh`, `finished`, `finished_at`). Energy used before
+  the forecast start is read from `profile_state_log`.
+
+Ticket: [`tickets/2026-12-09.event-planning.md`](tickets/2026-12-09.event-planning.md) · Commits: `git log --grep='^2026-12-09\.event-planning:'`
+
 ## 2026-12-09 — OAuth Plugin Capability
 
 Plugins can now sign in to cloud APIs that use OAuth. Solar View handles the sign-in, then

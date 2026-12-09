@@ -5,14 +5,15 @@ import "time"
 // Forecast is the output of the forecast engine for one plant.
 // See docs/spec/06-forecast.md.
 type Forecast struct {
-	PowerPlantID    string         `json:"power_plant_id"`
-	GeneratedAt     time.Time      `json:"generated_at"`
-	WeatherIssuedAt *time.Time     `json:"weather_issued_at"`
-	Stale           bool           `json:"stale"`
-	TruncatedReason string         `json:"truncated_reason"` // "" or "weather_missing"
-	StartSOCPct     float64        `json:"start_soc_pct"`
-	Steps           []ForecastStep `json:"steps"`
-	Events          []Event        `json:"events"`
+	PowerPlantID    string           `json:"power_plant_id"`
+	GeneratedAt     time.Time        `json:"generated_at"`
+	WeatherIssuedAt *time.Time       `json:"weather_issued_at"`
+	Stale           bool             `json:"stale"`
+	TruncatedReason string           `json:"truncated_reason"` // "" or "weather_missing"
+	StartSOCPct     float64          `json:"start_soc_pct"`
+	Steps           []ForecastStep   `json:"steps"`
+	Events          []Event          `json:"events"`
+	Scenarios       []ScenarioStatus `json:"scenarios"`
 }
 
 // ForecastStep is the simulated state of one time step.
@@ -40,15 +41,17 @@ type ForecastStep struct {
 
 // Profile decision reasons.
 const (
-	ReasonMandatory     = "mandatory" // mandatory built-in profile, always runs
-	ReasonRunning       = "running"
-	ReasonKeptRunning   = "kept_running"
-	ReasonOutsideHours  = "outside_hours"
-	ReasonEnergyLimit   = "energy_limit"
-	ReasonNoDemand      = "no_demand"        // power expression returned 0
-	ReasonExpressionErr = "expression_error" // power expression failed at runtime
-	ReasonBelowMinSOC   = "below_min_soc"
-	ReasonBlocked       = "blocked"
+	ReasonMandatory          = "mandatory" // mandatory built-in profile, always runs
+	ReasonRunning            = "running"
+	ReasonKeptRunning        = "kept_running"
+	ReasonOutsideHours       = "outside_hours"
+	ReasonEnergyLimit        = "energy_limit"
+	ReasonNoDemand           = "no_demand"        // power expression returned 0
+	ReasonExpressionErr      = "expression_error" // power expression failed at runtime
+	ReasonBelowMinSOC        = "below_min_soc"
+	ReasonBlocked            = "blocked"
+	ReasonScenarioNotStarted = "scenario_not_started"
+	ReasonScenarioFinished   = "scenario_finished"
 )
 
 // ProfileStep is one profile's decision for one step.
@@ -68,4 +71,12 @@ type Event struct {
 	LocalDay  string    `json:"local_day"` // YYYY-MM-DD in plant time
 	ProfileID string    `json:"profile_id"`
 	Message   string    `json:"message"`
+}
+
+// ScenarioStatus reports a scenario profile's progress in a forecast.
+type ScenarioStatus struct {
+	ProfileID   string     `json:"profile_id"`
+	DeliveredWh float64    `json:"delivered_wh"` // energy used since start_at, up to the end of the forecast
+	Finished    bool       `json:"finished"`     // the run ends by the end of the forecast
+	FinishedAt  *time.Time `json:"finished_at"`  // when it ends; nil if unknown or not within the forecast
 }

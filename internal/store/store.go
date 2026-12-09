@@ -1055,6 +1055,9 @@ func (s *Store) GetForecast(ctx context.Context, plantID string) (model.Forecast
 	if f.Events == nil {
 		f.Events = []model.Event{}
 	}
+	if f.Scenarios == nil {
+		f.Scenarios = []model.ScenarioStatus{}
+	}
 	return f, nil
 }
 

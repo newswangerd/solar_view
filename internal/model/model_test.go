@@ -2,6 +2,7 @@ package model
 
 import (
 	"testing"
+	"time"
 )
 
 func validPlant() PowerPlant {
@@ -117,5 +118,58 @@ func TestLoadProfileValidate(t *testing.T) {
 		if _, ok := errs[path]; !ok {
 			t.Errorf("missing validation error for %q (got %v)", path, errs)
 		}
+	}
+}
+
+func scenarioEnergy(v float64) *float64 { return &v }
+
+func TestLoadProfileScenarioValidate(t *testing.T) {
+	start := time.Date(2026, 12, 9, 17, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 10, 10, 30, 0, 0, time.UTC)
+	base := func() LoadProfile {
+		return LoadProfile{Name: "Hot tub", Scenario: &ScenarioSettings{StartAt: start, EndAt: &end}}
+	}
+	p := base()
+	if errs := p.Validate(); len(errs) != 0 {
+		t.Fatalf("valid scenario errors = %v", errs)
+	}
+	p = LoadProfile{Name: "EV", Scenario: &ScenarioSettings{StartAt: start, EnergyWh: scenarioEnergy(50000)}}
+	if errs := p.Validate(); len(errs) != 0 {
+		t.Fatalf("valid energy-only scenario errors = %v", errs)
+	}
+	p = LoadProfile{Name: "Regular"}
+	if errs := p.Validate(); len(errs) != 0 {
+		t.Fatalf("scenario nil errors = %v", errs)
+	}
+
+	tests := []struct {
+		name   string
+		change func(*LoadProfile)
+		want   []string
+	}{
+		{"zero start", func(p *LoadProfile) { p.Scenario.StartAt = time.Time{} }, []string{"scenario.start_at"}},
+		{"no end or energy", func(p *LoadProfile) { p.Scenario.EndAt = nil }, []string{"scenario"}},
+		{"end equals start", func(p *LoadProfile) { p.Scenario.EndAt = &start }, []string{"scenario.end_at"}},
+		{"end before start", func(p *LoadProfile) {
+			v := start.Add(-time.Hour)
+			p.Scenario.EndAt = &v
+		}, []string{"scenario.end_at"}},
+		{"zero energy", func(p *LoadProfile) { p.Scenario.EnergyWh = scenarioEnergy(0) }, []string{"scenario.energy_wh"}},
+		{"too much energy", func(p *LoadProfile) { p.Scenario.EnergyWh = scenarioEnergy(10000001) }, []string{"scenario.energy_wh"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := base()
+			tt.change(&p)
+			errs := p.Validate()
+			if len(errs) != len(tt.want) {
+				t.Fatalf("errors = %v, want keys %v", errs, tt.want)
+			}
+			for _, path := range tt.want {
+				if _, ok := errs[path]; !ok {
+					t.Errorf("missing validation error for %q (got %v)", path, errs)
+				}
+			}
+		})
 	}
 }

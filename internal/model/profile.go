@@ -43,9 +43,21 @@ type LoadProfile struct {
 	// or "" for a regular profile. When set, Config is validated against the
 	// built-in's config_schema and the built-in computes the power each step
 	// (PowerExpression is ignored). See docs/spec/06-forecast.md.
-	Builtin   string    `json:"builtin"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Builtin string `json:"builtin"`
+	// Scenario, when set, makes this profile a one-off scenario: it runs from
+	// StartAt until it has used EnergyWh or EndAt passes, in the main forecast.
+	// See docs/spec/02-data.md § Scenario profiles.
+	Scenario  *ScenarioSettings `json:"scenario"`
+	CreatedAt time.Time         `json:"created_at"`
+	UpdatedAt time.Time         `json:"updated_at"`
+}
+
+// ScenarioSettings turns a load profile into a one-off scenario.
+// See docs/spec/02-data.md § Scenario profiles.
+type ScenarioSettings struct {
+	StartAt  time.Time  `json:"start_at"`  // UTC; the profile can't run before this
+	EndAt    *time.Time `json:"end_at"`    // UTC; the profile can't run at or after this
+	EnergyWh *float64   `json:"energy_wh"` // stop once the profile has used this much energy since StartAt
 }
 
 // TimeWindow is a local-time window "HH:MM"–"HH:MM". End may be "24:00".
@@ -101,6 +113,20 @@ func (p *LoadProfile) Validate() ValidationErrors {
 	}
 	if p.MinStateOfChargePct < 0 || p.MinStateOfChargePct > 100 {
 		errs.Add("min_state_of_charge_pct", "must be between 0 and 100")
+	}
+	if s := p.Scenario; s != nil {
+		if s.StartAt.IsZero() {
+			errs.Add("scenario.start_at", "is required")
+		}
+		if s.EndAt == nil && s.EnergyWh == nil {
+			errs.Add("scenario", "set end_at, energy_wh or both")
+		}
+		if s.EndAt != nil && !s.EndAt.After(s.StartAt) {
+			errs.Add("scenario.end_at", "must be after start_at")
+		}
+		if s.EnergyWh != nil && (*s.EnergyWh <= 0 || *s.EnergyWh > 10_000_000) {
+			errs.Add("scenario.energy_wh", "must be between 0 and 10000000")
+		}
 	}
 	return errs
 }

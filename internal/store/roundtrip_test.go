@@ -725,3 +725,54 @@ func TestOAuthTokenCascade(t *testing.T) {
 		t.Fatalf("after cascade = %v, %v; want no row (foreign keys / cascade not working)", ok, err)
 	}
 }
+
+func TestProfileScenarioRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if err := s.CreatePlant(ctx, testPlant()); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 12, 9, 17, 0, 0, 0, time.UTC)
+	energy := 5000.0
+	created, err := s.CreateProfile(ctx, model.LoadProfile{
+		PowerPlantID: "plant-1", Name: "EV", Enabled: true,
+		PowerExpression: "2000",
+		Scenario:        &model.ScenarioSettings{StartAt: start, EnergyWh: &energy},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetProfile(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Scenario == nil || !got.Scenario.StartAt.Equal(start) || got.Scenario.EndAt != nil {
+		t.Fatalf("scenario = %+v", got.Scenario)
+	}
+	if got.Scenario.EnergyWh == nil || *got.Scenario.EnergyWh != 5000 {
+		t.Fatalf("energy = %v", got.Scenario.EnergyWh)
+	}
+
+	got.Scenario = nil
+	if err := s.UpdateProfile(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.GetProfile(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Scenario != nil {
+		t.Fatalf("scenario after update = %+v", got.Scenario)
+	}
+
+	if err := s.SaveForecast(ctx, model.Forecast{PowerPlantID: "plant-1", GeneratedAt: time.Now().UTC(), Scenarios: nil}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := s.GetForecast(ctx, "plant-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Scenarios == nil || len(f.Scenarios) != 0 {
+		t.Fatalf("scenarios = %#v", f.Scenarios)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"solarview/internal/model"
+	"solarview/internal/secrets"
 )
 
 var (
@@ -79,6 +80,16 @@ func loadManifestAndFunctions(prog *goja.Program, dirName string) (model.PluginM
 	schema, err := CompileSchema(manifest.Name, manifest.ConfigSchema)
 	if err != nil {
 		return model.PluginManifest{}, nil, nil, err
+	}
+	if manifest.OAuth != nil {
+		manifest.OAuth.ApplyDefaults()
+		secretFields, err := secrets.SecretFields(manifest.ConfigSchema)
+		if err != nil {
+			return model.PluginManifest{}, nil, nil, err
+		}
+		if err := ValidateOAuth(manifest.OAuth, manifest.ConfigSchema, secretFields); err != nil {
+			return model.PluginManifest{}, nil, nil, err
+		}
 	}
 	return manifest, schema, funcs, nil
 }

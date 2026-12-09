@@ -9,7 +9,7 @@
 module.exports = {
   manifest: {
     name: "deye",
-    version: "1.1.0",
+    version: "1.1.1",
     type: "inverter",
     title: "Deye Cloud",
     description: "Whole-station Deye solar and battery telemetry via the official Deye Cloud OpenAPI.",
@@ -87,29 +87,73 @@ module.exports = {
     const result = collectPlant(config, args);
     return {
       station: result.station,
-      snapshot: result.snapshot
+      snapshot: result.snapshots.length ? result.snapshots[0] : null
     };
   }
 };
 
 function fetchPlantSnapshot(config, args) {
-  return [collectPlant(config, args).snapshot];
+  return collectPlant(config, args).snapshots;
 }
 
 function collectPlant(config, args) {
   const station = resolveStation(config);
+  const range = historyRange(args);
+  if (range) {
+    const history = stationHistory(config, station, range);
+    if (history.length > 0) {
+      return { station: station, snapshots: history };
+    }
+  }
   const latest = authorizedPost(config, "/station/latest", { stationId: station.id });
-  return { station: station, snapshot: mapStationLatest(latest, config, args) };
+  return {
+    station: station,
+    snapshots: [snapshotFromValues(latest, config, collectionTimestamp(latest.lastUpdateTime, args))]
+  };
 }
 
-function mapStationLatest(latest, config, args) {
-  const soc = clamp01(numberOrZero(latest.batterySOC), 0, 100);
+function historyRange(args) {
+  if (!args || !args.from || !args.to) return null;
+  const from = Date.parse(args.from);
+  const to = Date.parse(args.to);
+  if (isNaN(from) || isNaN(to) || to <= from) return null;
+  if (to - from <= 2 * 3600 * 1000) return null;
+  return { from: from, to: to };
+}
+
+function stationHistory(config, station, range) {
+  const json = authorizedPost(config, "/station/history/power", {
+    stationId: station.id,
+    startTimestamp: Math.floor(range.from / 1000),
+    endTimestamp: Math.ceil(range.to / 1000)
+  });
+  const items = Array.isArray(json.stationDataItems) ? json.stationDataItems : [];
+  const out = [];
+  for (const item of items) {
+    if (!item) continue;
+    const value = item.timeStamp || item.dateTime || item.time;
+    if (value === undefined || value === null || value === "") continue;
+    const timestamp = parseTimestamp(value);
+    if (!timestamp) continue;
+    const hasValues = ["generationPower", "consumptionPower", "batterySOC", "chargePower", "dischargePower", "batteryPower"]
+      .some((key) => toNumber(item[key]) !== null);
+    if (!hasValues) continue;
+    const at = Date.parse(timestamp);
+    if (isNaN(at) || at < range.from - 3600 * 1000 || at > range.to + 3600 * 1000) continue;
+    const snap = snapshotFromValues(item, config, timestamp);
+    if (snap) out.push(snap);
+  }
+  out.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+  return out;
+}
+
+function snapshotFromValues(values, config, timestamp) {
   return {
-    timestamp: collectionTimestamp(latest.lastUpdateTime, args),
-    state_of_charge: soc,
-    pv_power: Math.max(0, numberOrZero(latest.generationPower)),
-    load_power: Math.max(0, numberOrZero(latest.consumptionPower)),
-    battery_power: stationBatteryPower(latest, config)
+    timestamp: timestamp,
+    state_of_charge: clamp01(numberOrZero(values.batterySOC), 0, 100),
+    pv_power: Math.max(0, numberOrZero(values.generationPower)),
+    load_power: Math.max(0, numberOrZero(values.consumptionPower)),
+    battery_power: stationBatteryPower(values, config)
   };
 }
 
@@ -308,8 +352,8 @@ function clamp01(value, low, high) {
   return Math.max(low, Math.min(high, value));
 }
 
-function collectionTimestamp(value, args) {
-  let n = toNumber(value);
+function parseTimestamp(value) {
+  const n = toNumber(value);
   if (n !== null && n > 0) {
     if (n > 100000000000) return new Date(n).toISOString(); // milliseconds
     return new Date(n * 1000).toISOString(); // seconds
@@ -318,9 +362,15 @@ function collectionTimestamp(value, args) {
     const parsed = Date.parse(value);
     if (!isNaN(parsed)) return new Date(parsed).toISOString();
   }
+  return null;
+}
+
+function collectionTimestamp(value, args) {
+  const parsed = parseTimestamp(value);
+  if (parsed) return parsed;
   if (args && args.to) {
-    const parsed = Date.parse(args.to);
-    if (!isNaN(parsed)) return new Date(parsed).toISOString();
+    const to = Date.parse(args.to);
+    if (!isNaN(to)) return new Date(to).toISOString();
   }
   return new Date().toISOString();
 }

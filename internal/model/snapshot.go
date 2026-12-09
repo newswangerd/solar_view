@@ -22,6 +22,7 @@ type PlantSnapshot struct {
 	LoadPowerW       float64   `json:"load_power_w"`
 	BatteryPowerW    float64   `json:"battery_power_w"` // positive = discharging
 	Curtailed        *bool     `json:"curtailed"`
+	Backfilled       bool      `json:"backfilled"` // imported by the history backfill
 }
 
 // PlantHourly is one row of plant_hourly.
@@ -37,6 +38,7 @@ type PlantHourly struct {
 	CurtailedReported bool      `json:"curtailed_reported"`
 	PVPredictedRawW   *float64  `json:"pv_predicted_raw_w"` // set by calibration
 	Curtailed         *bool     `json:"curtailed"`          // set by calibration
+	Backfilled        bool      `json:"backfilled"`         // imported by the history backfill
 }
 
 // PluginInverterSnapshot is the raw JSON shape an inverter plugin returns.

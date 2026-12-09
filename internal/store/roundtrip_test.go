@@ -335,6 +335,72 @@ func TestForecastPredictionsAccuracy(t *testing.T) {
 	}
 }
 
+// Backfilled hours have no day-ahead forecast. The accuracy view uses the PV
+// model's retrospective estimate from measured weather and applies the learned
+// calibration factor.
+func TestAccuracyIncludesBackfilledHindcast(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if err := s.CreatePlant(ctx, testPlant()); err != nil {
+		t.Fatal(err)
+	}
+	backfilledHour := time.Date(2026, 6, 21, 12, 0, 0, 0, time.UTC)
+	liveHour := backfilledHour.Add(time.Hour)
+	if err := s.UpsertPlantSnapshot(ctx, model.PlantSnapshot{
+		PowerPlantID: "plant-1", Timestamp: backfilledHour, StateOfChargePct: 50,
+		PVPowerW: 800, Backfilled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertPlantSnapshot(ctx, model.PlantSnapshot{
+		PowerPlantID: "plant-1", Timestamp: liveHour, StateOfChargePct: 50,
+		PVPowerW: 700,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RollupHour(ctx, "plant-1", backfilledHour); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RollupHour(ctx, "plant-1", liveHour); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetHourlyCalibration(ctx, "plant-1", backfilledHour, 640, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetHourlyCalibration(ctx, "plant-1", liveHour, 700, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetCalibrationFactor(ctx, "plant-1", 1.25); err != nil {
+		t.Fatal(err)
+	}
+	from, to := backfilledHour, liveHour.Add(time.Hour)
+	rows, err := s.Accuracy(ctx, "plant-1", from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("accuracy rows = %+v, want only the backfilled hour", rows)
+	}
+	if rows[0].PredictedW != 800 || rows[0].ActualW != 800 || !rows[0].Backfilled {
+		t.Fatalf("backfilled accuracy = %+v, want predicted 800", rows[0])
+	}
+
+	// A real forecast prediction still takes precedence for live hours.
+	if err := s.UpsertPVPredictions(ctx, "plant-1", liveHour, map[time.Time]float64{liveHour: 900}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = s.Accuracy(ctx, "plant-1", from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("accuracy rows = %+v, want both hours", rows)
+	}
+	if rows[1].PredictedW != 900 || rows[1].ActualW != 700 || rows[1].Backfilled {
+		t.Fatalf("live accuracy = %+v, want predicted 900", rows[1])
+	}
+}
+
 func TestProfileStateAndControlState(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)

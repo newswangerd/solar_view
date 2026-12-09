@@ -73,15 +73,16 @@ reliable with every driver, either use `sql.Named` or pass the arguments in orde
 
 ```sql
 INSERT INTO plant_hourly (power_plant_id, hour_start, samples, soc_avg, soc_max, pv_avg_w,
-                          load_avg_w, battery_avg_w, curtailed_reported)
+                          load_avg_w, battery_avg_w, curtailed_reported, backfilled)
 SELECT ?1, ?2, COUNT(*), AVG(soc), MAX(soc), AVG(pv_w), AVG(load_w), AVG(battery_w),
-       MAX(COALESCE(curtailed, 0))
+       MAX(COALESCE(curtailed, 0)), MIN(backfilled)
 FROM plant_snapshots
 WHERE power_plant_id = ?1 AND ts >= ?2 AND ts < ?2 + 3600000
 ON CONFLICT(power_plant_id, hour_start) DO UPDATE SET
   samples = excluded.samples, soc_avg = excluded.soc_avg, soc_max = excluded.soc_max,
   pv_avg_w = excluded.pv_avg_w, load_avg_w = excluded.load_avg_w,
-  battery_avg_w = excluded.battery_avg_w, curtailed_reported = excluded.curtailed_reported;
+  battery_avg_w = excluded.battery_avg_w, curtailed_reported = excluded.curtailed_reported,
+  backfilled = excluded.backfilled;
 ```
 
 `hour_start` is `ts` truncated to the UTC hour. Every supported time zone is offset from UTC
@@ -90,7 +91,8 @@ local hour-of-day is derived from `hour_start`. Accept the small inaccuracy for 
 zones.
 
 The columns `pv_predicted_raw_w` and `curtailed` in `plant_hourly` are filled by calibration
-(`05-pv-model.md`), not by the rollup.
+(`05-pv-model.md`), not by the rollup. `backfilled` is 1 only when every snapshot in the hour
+came from the history backfill.
 
 ## Weather job
 

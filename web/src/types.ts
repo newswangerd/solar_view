@@ -83,6 +83,11 @@ export interface ForecastSettings {
   stale_after_minutes: number;
 }
 
+export interface BaseLoadSettings {
+  daily_kwh: number;
+  distribution: "even" | "history" | "";
+}
+
 export interface PollingSettings {
   inverter_seconds: number;
   weather_seconds: number;
@@ -109,6 +114,7 @@ export interface PowerPlant {
   inverter: Inverter;
   system_losses_pct: number;
   default_base_load_w: number;
+  base_load: BaseLoadSettings;
   forecast: ForecastSettings;
   polling: PollingSettings;
   alert_rules: AlertRule[];
@@ -181,6 +187,7 @@ export interface PlantSnapshot {
   load_power_w: number;
   battery_power_w: number;
   curtailed: boolean | null;
+  backfilled: boolean;
 }
 
 export interface PlantHourly {
@@ -195,6 +202,7 @@ export interface PlantHourly {
   curtailed_reported: boolean;
   pv_predicted_raw_w: number | null;
   curtailed: boolean | null;
+  backfilled: boolean;
 }
 
 export interface ProfileStep {
@@ -312,6 +320,7 @@ export interface AccuracyRow {
   predicted_w: number;
   actual_w: number;
   curtailed: boolean;
+  backfilled: boolean;
 }
 
 export interface BaseLoadResult {

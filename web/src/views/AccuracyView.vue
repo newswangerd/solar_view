@@ -38,6 +38,8 @@ onMounted(load);
 
 const valid = computed(() => rows.value.filter((r) => !r.curtailed));
 
+const backfilledHours = computed(() => rows.value.filter((r) => r.backfilled).length);
+
 const mae = computed(() => {
   if (valid.value.length === 0) return null;
   return (
@@ -74,7 +76,10 @@ const chartData = computed<any>(() => ({
       categoryPercentage: 1,
     },
     {
-      label: "Predicted PV (1+ hour ahead)",
+      label:
+        backfilledHours.value > 0
+          ? "Predicted PV (forecast / backfilled hindcast)"
+          : "Predicted PV (1+ hour ahead)",
       data: rows.value.map((r) => r.predicted_w),
       borderColor: "#e9b949",
       backgroundColor: "transparent",
@@ -169,6 +174,10 @@ const chartOptions = computed(() => ({
       </div>
       <p class="small muted" style="margin-top: 0.6rem">
         Error and bias use non-curtailed hours only. Curtailed hours are shaded.
+      </p>
+      <p v-if="backfilledHours > 0" class="small muted">
+        Includes {{ backfilledHours }} backfilled hours. Those compare against a retrospective PV
+        estimate from measured weather, not a day-ahead forecast.
       </p>
     </section>
 

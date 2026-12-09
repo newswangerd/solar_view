@@ -23,6 +23,7 @@ type PowerPlant struct {
 	Inverter                Inverter         `json:"inverter"`
 	SystemLossesPct         float64          `json:"system_losses_pct"`
 	DefaultBaseLoadW        float64          `json:"default_base_load_w"`
+	BaseLoad                BaseLoadSettings `json:"base_load"`
 	Forecast                ForecastSettings `json:"forecast"`
 	Polling                 PollingSettings  `json:"polling"`
 	AlertRules              []AlertRule      `json:"alert_rules"`
@@ -68,6 +69,19 @@ type Battery struct {
 type Inverter struct {
 	MaxOutputW float64 `json:"max_output_w"`
 	IdleW      float64 `json:"idle_w"`
+}
+
+// Base-load distribution modes.
+const (
+	BaseLoadDistributionHistory = "history"
+	BaseLoadDistributionEven    = "even"
+)
+
+// BaseLoadSettings optionally replace the learned base load with a fixed daily
+// energy budget. DailyKWh = 0 keeps the learned/default behavior.
+type BaseLoadSettings struct {
+	DailyKWh     float64 `json:"daily_kwh"`
+	Distribution string  `json:"distribution"` // "history" | "even"
 }
 
 // ForecastSettings controls the forecast engine for a plant.
@@ -135,6 +149,10 @@ func (p *PowerPlant) ApplyDefaults() {
 	}
 	if p.SystemLossesPct == 0 {
 		p.SystemLossesPct = 14
+	}
+	p.BaseLoad.Distribution = strings.ToLower(strings.TrimSpace(p.BaseLoad.Distribution))
+	if p.BaseLoad.Distribution == "" {
+		p.BaseLoad.Distribution = BaseLoadDistributionHistory
 	}
 	if p.Forecast.HorizonHours == 0 {
 		p.Forecast.HorizonHours = 168
@@ -257,6 +275,14 @@ func (p *PowerPlant) Validate() ValidationErrors {
 	}
 	if p.DefaultBaseLoadW < 0 {
 		errs.Add("default_base_load_w", "must be 0 or greater")
+	}
+	if p.BaseLoad.DailyKWh < 0 || p.BaseLoad.DailyKWh > 10000 {
+		errs.Add("base_load.daily_kwh", "must be between 0 and 10000")
+	}
+	switch p.BaseLoad.Distribution {
+	case "", BaseLoadDistributionEven, BaseLoadDistributionHistory:
+	default:
+		errs.Add("base_load.distribution", "must be even or history")
 	}
 	if p.Forecast.HorizonHours < 24 || p.Forecast.HorizonHours > 336 {
 		errs.Add("forecast.horizon_hours", "must be between 24 and 336")

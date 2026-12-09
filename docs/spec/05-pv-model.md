@@ -187,7 +187,8 @@ checks once a minute), and once 2 minutes after startup.
    3. Set `curtailed = curtailed_reported == 1 || (soc_max >= 98 && pred > 100 &&
       pv_avg_w < 0.8 × pred)` and store it in `plant_hourly.curtailed`.
 3. **Qualifying hours** are hours where all of these hold:
-   - `samples >= 0.5 × 3600 / polling.inverter_seconds`
+   - `samples >= 0.5 × 3600 / polling.inverter_seconds`, unless the hour was backfilled
+     (backfilled history may have fewer samples than live polling would produce)
    - `!curtailed`
    - `pred >= 0.1 × Σ capacity_w`
    - no array is snow covered and `snow_depth == 0`
@@ -207,3 +208,7 @@ After each forecast run, the runner upserts into `pv_predictions` for every step
 Each hour ends up holding the last prediction made at least one hour ahead. The accuracy API
 joins it with `plant_hourly` on the hour. With 15/30-minute steps, average the steps within
 the UTC hour before upserting, keyed by `hour_start`.
+
+Backfilled hours have no day-ahead forecast. For those hours the accuracy API falls back to
+`plant_hourly.pv_predicted_raw_w × power_plants.calibration_factor` and marks the row
+`backfilled: true`; the UI labels these as retrospective estimates.

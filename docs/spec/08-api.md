@@ -90,8 +90,9 @@
 | `GET /api/power-plants/{id}/weather?from=&to=` | – | `[WeatherSnapshot]` (as chosen by `WeatherForRange`) |
 | `GET /api/power-plants/{id}/forecast` | – | `Forecast`, or 404 `no_data` |
 | `POST /api/power-plants/{id}/forecast/run` | – | `Forecast` (synchronous `RunNow`) |
-| `GET /api/power-plants/{id}/accuracy?days=14` | – | `[{hour_start, predicted_w, actual_w, curtailed}]` |
-| `GET /api/power-plants/{id}/base-load` | – | `{hour_w:[24], source:[24], computed_at}`. `source` is `learned`, `default` or `profile` (see `06-forecast.md`). |
+| `POST /api/power-plants/{id}/backfill` | – | `{ok, error}`. Force-loads up to a week of history, recalibrates and triggers a forecast. |
+| `GET /api/power-plants/{id}/accuracy?days=14` | – | `[{hour_start, predicted_w, actual_w, curtailed, backfilled}]` |
+| `GET /api/power-plants/{id}/base-load` | – | `{hour_w:[24], source:[24], computed_at}`. `source` is `learned`, `default`, `daily` or `profile` (see `06-forecast.md`). |
 | `GET /api/power-plants/{id}/alerts?state=active\|resolved\|all` | – | `[Alert]`, including `plugin_error` alerts for referenced instances |
 
 **Snapshot query rules:**

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"solarview/internal/alert"
 	"solarview/internal/auth"
@@ -309,5 +310,132 @@ func TestPluginList(t *testing.T) {
 	}
 	if !strings.Contains(raw, `"demo-inverter"`) || !strings.Contains(raw, `"open-meteo"`) {
 		t.Fatalf("plugins = %s", raw)
+	}
+}
+
+func TestPlantCreationBackfillsAWeekOfHistory(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+
+	res, raw := e.do("POST", "/api/plugin-instances", map[string]any{
+		"plugin_name": "demo-inverter",
+		"name":        "Demo",
+		"config":      map[string]any{},
+		"enabled":     true,
+	})
+	if res.StatusCode != 201 {
+		t.Fatalf("create inverter = %d %s", res.StatusCode, raw)
+	}
+	var inst model.PluginInstance
+	if err := json.Unmarshal([]byte(raw), &inst); err != nil {
+		t.Fatal(err)
+	}
+
+	body := map[string]any{
+		"name": "Backfill Plant", "latitude": 39.74, "longitude": -105.18, "time_zone": "UTC",
+		"inverters": []any{map[string]any{"plugin_instance_id": inst.ID, "battery_capacity_wh": 10000}},
+		"arrays":    []any{},
+		"battery": map[string]any{
+			"capacity_wh": 10000, "reserve_pct": 10, "max_charge_w": 3000,
+			"max_discharge_w": 3000, "round_trip_efficiency_pct": 90,
+		},
+		"inverter": map[string]any{"max_output_w": 5000, "idle_w": 40},
+	}
+	res, raw = e.do("POST", "/api/power-plants", body)
+	if res.StatusCode != 201 {
+		t.Fatalf("create plant = %d %s", res.StatusCode, raw)
+	}
+	var created model.PowerPlant
+	if err := json.Unmarshal([]byte(raw), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	from := now.Add(-7 * 24 * time.Hour)
+	res, raw = e.do("GET", "/api/power-plants/"+created.ID+
+		"/snapshots?from="+from.Format(time.RFC3339)+"&to="+now.Format(time.RFC3339)+"&resolution=hourly", nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("snapshots = %d %s", res.StatusCode, raw)
+	}
+	var hourly []model.PlantHourly
+	if err := json.Unmarshal([]byte(raw), &hourly); err != nil {
+		t.Fatal(err)
+	}
+	if len(hourly) < 100 {
+		t.Fatalf("historical hourly rows = %d, want a week of history", len(hourly))
+	}
+
+	// The manual backfill endpoint forces another history load.
+	res, raw = e.do("POST", "/api/power-plants/"+created.ID+"/backfill", nil)
+	if res.StatusCode != 200 || !strings.Contains(raw, `"ok":true`) {
+		t.Fatalf("manual backfill = %d %s", res.StatusCode, raw)
+	}
+}
+
+func TestBaseLoadDailyBudget(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+
+	res, raw := e.do("POST", "/api/plugin-instances", map[string]any{
+		"plugin_name": "demo-inverter",
+		"name":        "Demo",
+		"config":      map[string]any{},
+		"enabled":     true,
+	})
+	if res.StatusCode != 201 {
+		t.Fatalf("create inverter = %d %s", res.StatusCode, raw)
+	}
+	var inst model.PluginInstance
+	if err := json.Unmarshal([]byte(raw), &inst); err != nil {
+		t.Fatal(err)
+	}
+
+	body := map[string]any{
+		"name": "Daily Budget Plant", "latitude": 39.74, "longitude": -105.18, "time_zone": "UTC",
+		"inverters": []any{map[string]any{"plugin_instance_id": inst.ID, "battery_capacity_wh": 10000}},
+		"arrays":    []any{},
+		"battery": map[string]any{
+			"capacity_wh": 10000, "reserve_pct": 10, "max_charge_w": 3000,
+			"max_discharge_w": 3000, "round_trip_efficiency_pct": 90,
+		},
+		"inverter":  map[string]any{"max_output_w": 5000, "idle_w": 40},
+		"base_load": map[string]any{"daily_kwh": 10, "distribution": "even"},
+	}
+	res, raw = e.do("POST", "/api/power-plants", body)
+	if res.StatusCode != 201 {
+		t.Fatalf("create plant = %d %s", res.StatusCode, raw)
+	}
+	var created model.PowerPlant
+	if err := json.Unmarshal([]byte(raw), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.BaseLoad.DailyKWh != 10 || created.BaseLoad.Distribution != model.BaseLoadDistributionEven {
+		t.Fatalf("stored base load = %+v", created.BaseLoad)
+	}
+
+	res, raw = e.do("GET", "/api/power-plants/"+created.ID+"/base-load", nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("base load = %d %s", res.StatusCode, raw)
+	}
+	var got struct {
+		HourW  []float64 `json:"hour_w"`
+		Source []string  `json:"source"`
+	}
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := 10000.0 / 24
+	sum := 0.0
+	for h := 0; h < 24; h++ {
+		if got.Source[h] != "daily" {
+			t.Fatalf("hour %d source = %q, want daily", h, got.Source[h])
+		}
+		if diff := got.HourW[h] - want; diff > 1e-6 || diff < -1e-6 {
+			t.Fatalf("hour %d = %v, want %v", h, got.HourW[h], want)
+		}
+		sum += got.HourW[h]
+	}
+	if diff := sum - 10000; diff > 1e-6 || diff < -1e-6 {
+		t.Fatalf("daily energy = %v Wh, want 10000", sum)
 	}
 }

@@ -2,6 +2,7 @@ package baseload
 
 import (
 	"context"
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -119,6 +120,46 @@ func TestControlledProfileSubtracted(t *testing.T) {
 	}
 }
 
+// Backfilled history often has fewer samples per hour than the configured
+// polling interval would produce. It still represents the whole hour and must
+// be usable for base-load learning.
+func TestLearnFromBackfilledHours(t *testing.T) {
+	ctx := context.Background()
+	s, _ := setup(t)
+	now := time.Now().UTC().Truncate(time.Hour)
+	p := model.PowerPlant{
+		ID: "backfilled", Name: "Backfilled", TimeZone: "UTC",
+		DefaultBaseLoadW: 300,
+		Polling:          model.PollingSettings{InverterSeconds: 60, WeatherSeconds: 3600},
+	}
+	if err := s.CreatePlant(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 7*24; i++ {
+		hour := now.Add(-time.Duration(i) * time.Hour)
+		for m := 0; m < 60; m += 15 {
+			if err := s.UpsertPlantSnapshot(ctx, model.PlantSnapshot{
+				PowerPlantID: p.ID, Timestamp: hour.Add(time.Duration(m) * time.Minute),
+				StateOfChargePct: 50, LoadPowerW: 500, Backfilled: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.RollupHour(ctx, p.ID, hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := Compute(ctx, s, p, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for h := 0; h < 24; h++ {
+		if r.Source[h] != SourceLearned || r.HourW[h] != 500 {
+			t.Fatalf("hour %d = %v %v, want learned 500", h, r.Source[h], r.HourW[h])
+		}
+	}
+}
+
 func TestIntegrate(t *testing.T) {
 	start := time.Date(2026, 6, 21, 10, 0, 0, 0, time.UTC)
 	power := 1000.0
@@ -158,6 +199,111 @@ func TestResultFromProfile(t *testing.T) {
 	for h, w := range hours {
 		if w != 250 {
 			t.Fatalf("hour %d = %v", h, w)
+		}
+	}
+}
+
+func TestDailyBaseLoadEven(t *testing.T) {
+	ctx := context.Background()
+	s, plant := setup(t)
+	now := time.Date(2026, 6, 21, 12, 0, 0, 0, time.UTC)
+	plant.BaseLoad = model.BaseLoadSettings{
+		DailyKWh: 10, Distribution: model.BaseLoadDistributionEven,
+	}
+	r, err := Compute(ctx, s, plant, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := 10000.0 / 24
+	for h := 0; h < 24; h++ {
+		if r.Source[h] != SourceDaily || math.Abs(r.HourW[h]-want) > 1e-9 {
+			t.Fatalf("hour %d = %v %v, want daily %v", h, r.Source[h], r.HourW[h], want)
+		}
+	}
+	sum := 0.0
+	for _, w := range r.HourW {
+		sum += w
+	}
+	if math.Abs(sum-10000) > 1e-6 {
+		t.Fatalf("daily energy = %v Wh, want 10000", sum)
+	}
+}
+
+func TestDailyBaseLoadFromHistory(t *testing.T) {
+	ctx := context.Background()
+	s, plant := setup(t)
+	now := time.Date(2026, 6, 21, 12, 0, 0, 0, time.UTC)
+	day := now.AddDate(0, 0, -1).Truncate(24 * time.Hour)
+	// Half the day's base load falls in 09:00 and half in 13:00.
+	for h := 0; h < 24; h++ {
+		load := 0.0
+		if h == 9 || h == 13 {
+			load = 500
+		}
+		insertHour(t, s, plant.ID, day.Add(time.Duration(h)*time.Hour), load)
+	}
+	plant.BaseLoad = model.BaseLoadSettings{
+		DailyKWh: 10, Distribution: model.BaseLoadDistributionHistory,
+	}
+	r, err := Compute(ctx, s, plant, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Source[9] != SourceDaily || r.HourW[9] != 5000 {
+		t.Fatalf("09:00 = %v %v, want daily 5000", r.Source[9], r.HourW[9])
+	}
+	if r.Source[13] != SourceDaily || r.HourW[13] != 5000 {
+		t.Fatalf("13:00 = %v %v, want daily 5000", r.Source[13], r.HourW[13])
+	}
+	if r.HourW[0] != 0 {
+		t.Fatalf("00:00 = %v, want 0", r.HourW[0])
+	}
+	sum := 0.0
+	for _, w := range r.HourW {
+		sum += w
+	}
+	if math.Abs(sum-10000) > 1e-6 {
+		t.Fatalf("daily energy = %v Wh, want 10000", sum)
+	}
+}
+
+func TestDailyBaseLoadHistoryFallsBackToEven(t *testing.T) {
+	ctx := context.Background()
+	s, plant := setup(t)
+	now := time.Date(2026, 6, 21, 12, 0, 0, 0, time.UTC)
+	plant.BaseLoad = model.BaseLoadSettings{
+		DailyKWh: 10, Distribution: model.BaseLoadDistributionHistory,
+	}
+	r, err := Compute(ctx, s, plant, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := 10000.0 / 24
+	for h := 0; h < 24; h++ {
+		if r.Source[h] != SourceDaily || math.Abs(r.HourW[h]-want) > 1e-9 {
+			t.Fatalf("hour %d = %v %v, want even %v", h, r.Source[h], r.HourW[h], want)
+		}
+	}
+}
+
+func TestBaseLoadProfileOverridesDailyBudget(t *testing.T) {
+	ctx := context.Background()
+	s, plant := setup(t)
+	now := time.Date(2026, 6, 21, 12, 0, 0, 0, time.UTC)
+	plant.BaseLoad = model.BaseLoadSettings{
+		DailyKWh: 10, Distribution: model.BaseLoadDistributionEven,
+	}
+	profiles := []model.LoadProfile{{
+		ID: "b", Enabled: true, Builtin: "constant-base-load",
+		Config: map[string]any{"power_w": 250.0},
+	}}
+	r, err := Compute(ctx, s, plant, profiles, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for h := 0; h < 24; h++ {
+		if r.Source[h] != SourceProfile || r.HourW[h] != 250 {
+			t.Fatalf("hour %d = %v %v, want profile 250", h, r.Source[h], r.HourW[h])
 		}
 	}
 }

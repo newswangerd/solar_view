@@ -30,13 +30,16 @@ error listing the available stations if the selection is ambiguous.
 
 ## Telemetry mapping
 
-The plugin calls `POST /v1.0/station/latest` for the selected station:
+During normal polling the plugin calls `POST /v1.0/station/latest` for the
+selected station. When the app asks for a wider range (for example the initial
+week of history for a new power plant), it uses `POST /v1.0/station/history/power`
+and returns every historical sample in that range.
 
 - `batterySOC` → state of charge
 - `generationPower` → PV power for the whole station
 - `consumptionPower` → house load for the whole station
 - `dischargePower` − `chargePower` (or `batteryPower`) → battery power
-- `lastUpdateTime` → snapshot timestamp
+- `lastUpdateTime` / historical `timeStamp` → snapshot timestamp
 
 The station API aggregates all inverters, batteries and meters in the Deye
 station, so this plugin covers the whole power plant rather than a single

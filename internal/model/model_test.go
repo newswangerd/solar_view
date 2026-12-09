@@ -34,6 +34,9 @@ func TestApplyDefaults(t *testing.T) {
 	if p.SystemLossesPct != 14 || p.Battery.RoundTripEfficiencyPct != 90 || p.CalibrationFactor != 1 {
 		t.Fatalf("numeric defaults = %+v", p)
 	}
+	if p.BaseLoad.Distribution != BaseLoadDistributionHistory {
+		t.Fatalf("base load defaults = %+v", p.BaseLoad)
+	}
 	if p.Inverters == nil || p.Arrays == nil || p.AlertRules == nil {
 		t.Fatal("empty slices should not be nil")
 	}
@@ -71,6 +74,7 @@ func TestPlantValidate(t *testing.T) {
 	p.Inverter = Inverter{MaxOutputW: 0, IdleW: 1001}
 	p.SystemLossesPct = 51
 	p.DefaultBaseLoadW = -1
+	p.BaseLoad = BaseLoadSettings{DailyKWh: -1, Distribution: "sometimes"}
 	p.Forecast = ForecastSettings{HorizonHours: 1, StepMinutes: 10, StaleAfterMinutes: 0}
 	p.Polling = PollingSettings{InverterSeconds: 1, WeatherSeconds: 1}
 	p.AlertRules = []AlertRule{{Types: []string{"nope"}, MinSeverity: "urgent", LeadTimeHours: 1000}}
@@ -83,7 +87,8 @@ func TestPlantValidate(t *testing.T) {
 		"battery.capacity_wh", "battery.reserve_pct", "battery.max_charge_w",
 		"battery.max_discharge_w", "battery.round_trip_efficiency_pct",
 		"inverter.max_output_w", "inverter.idle_w", "system_losses_pct",
-		"default_base_load_w", "forecast.horizon_hours", "forecast.step_minutes",
+		"default_base_load_w", "base_load.daily_kwh", "base_load.distribution",
+		"forecast.horizon_hours", "forecast.step_minutes",
 		"forecast.stale_after_minutes", "polling.inverter_seconds", "polling.weather_seconds",
 		"alert_rules[0].types", "alert_rules[0].min_severity", "alert_rules[0].lead_time_hours",
 	}

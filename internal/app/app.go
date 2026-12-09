@@ -121,6 +121,7 @@ func Run(ctx context.Context, cfg config.Config, version string, log *slog.Logge
 		Store: st, Alerts: alerts, Log: log, Now: time.Now,
 		Calibrator: &calibration.Calibrator{Store: st, Log: log, Now: time.Now},
 	}
+	scheduler.Calibrator = maint.Calibrator
 	registry.OnChange = func(name string) {
 		if instances, err := st.ListPluginInstances(ctx, ""); err == nil {
 			ids := make([]string, 0, len(instances))

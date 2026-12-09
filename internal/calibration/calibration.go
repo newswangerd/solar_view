@@ -93,7 +93,7 @@ func (c *Calibrator) Run(ctx context.Context, plantID string) error {
 		if err := c.Store.SetHourlyCalibration(ctx, plantID, row.HourStart, pred, curtailed); err != nil {
 			return err
 		}
-		if float64(row.Samples) < minSamples {
+		if float64(row.Samples) < minSamples && !row.Backfilled {
 			continue
 		}
 		if curtailed {

@@ -3,7 +3,7 @@
 module.exports = {
   manifest: {
     name: "open-meteo",
-    version: "1.0.0",
+    version: "1.0.1",
     type: "weather",
     title: "Open-Meteo",
     description: "Free weather forecasts from open-meteo.com (no API key needed).",
@@ -25,6 +25,9 @@ module.exports = {
     const to = Date.parse(args.to);
     const dayMs = 24 * 3600 * 1000;
     const forecastDays = Math.min(16, Math.max(1, Math.ceil((to - now) / dayMs) + 1));
+    // Open-Meteo can return up to 92 days of past weather. Ask for enough to
+    // cover history backfills (the app imports up to a week for a new plant).
+    const pastDays = Math.min(92, Math.max(2, Math.ceil((now - from) / dayMs) + 1));
 
     const params = {
       latitude: args.latitude,
@@ -34,7 +37,7 @@ module.exports = {
       wind_speed_unit: "ms",
       timezone: "GMT",
       timeformat: "unixtime",
-      past_days: 2,
+      past_days: pastDays,
       forecast_days: forecastDays,
       models: model
     };

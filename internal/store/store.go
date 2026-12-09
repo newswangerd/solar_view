@@ -754,23 +754,43 @@ func (s *Store) LatestPlantSnapshot(ctx context.Context, plantID string) (model.
 		LoadPowerW:       r.LoadW,
 		BatteryPowerW:    r.BatteryW,
 		Curtailed:        r.Curtailed,
+		Backfilled:       r.Backfilled,
 	}, true, nil
 }
 
 func (s *Store) UpsertPlantSnapshot(ctx context.Context, snap model.PlantSnapshot) error {
-	rec := plantSnapshotRecord{
-		PowerPlantID: snap.PowerPlantID,
-		TS:           ms(snap.Timestamp),
-		SOC:          snap.StateOfChargePct,
-		PVW:          snap.PVPowerW,
-		LoadW:        snap.LoadPowerW,
-		BatteryW:     snap.BatteryPowerW,
-		Curtailed:    snap.Curtailed,
+	return s.UpsertPlantSnapshots(ctx, []model.PlantSnapshot{snap})
+}
+
+// UpsertPlantSnapshots stores several plant snapshots in batches.
+func (s *Store) UpsertPlantSnapshots(ctx context.Context, snaps []model.PlantSnapshot) error {
+	const batchSize = 500
+	for start := 0; start < len(snaps); start += batchSize {
+		end := start + batchSize
+		if end > len(snaps) {
+			end = len(snaps)
+		}
+		recs := make([]plantSnapshotRecord, 0, end-start)
+		for _, snap := range snaps[start:end] {
+			recs = append(recs, plantSnapshotRecord{
+				PowerPlantID: snap.PowerPlantID,
+				TS:           ms(snap.Timestamp),
+				SOC:          snap.StateOfChargePct,
+				PVW:          snap.PVPowerW,
+				LoadW:        snap.LoadPowerW,
+				BatteryW:     snap.BatteryPowerW,
+				Curtailed:    snap.Curtailed,
+				Backfilled:   snap.Backfilled,
+			})
+		}
+		if err := s.db.WithContext(ctx).Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "power_plant_id"}, {Name: "ts"}},
+			DoUpdates: clause.AssignmentColumns([]string{"soc", "pv_w", "load_w", "battery_w", "curtailed", "backfilled"}),
+		}).Create(&recs).Error; err != nil {
+			return err
+		}
 	}
-	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "power_plant_id"}, {Name: "ts"}},
-		DoUpdates: clause.AssignmentColumns([]string{"soc", "pv_w", "load_w", "battery_w", "curtailed"}),
-	}).Create(&rec).Error
+	return nil
 }
 
 func (s *Store) PlantSnapshots(ctx context.Context, plantID string, from, to time.Time) ([]model.PlantSnapshot, error) {
@@ -789,6 +809,7 @@ func (s *Store) PlantSnapshots(ctx context.Context, plantID string, from, to tim
 			LoadPowerW:       r.LoadW,
 			BatteryPowerW:    r.BatteryW,
 			Curtailed:        r.Curtailed,
+			Backfilled:       r.Backfilled,
 		})
 	}
 	return out, nil
@@ -811,15 +832,16 @@ func (s *Store) RollupHour(ctx context.Context, plantID string, hourStart time.T
 			Delete(&plantHourlyRecord{}).Error
 	}
 	const q = `INSERT INTO plant_hourly (power_plant_id, hour_start, samples, soc_avg, soc_max, pv_avg_w,
-		load_avg_w, battery_avg_w, curtailed_reported)
+		load_avg_w, battery_avg_w, curtailed_reported, backfilled)
 	SELECT ?, ?, COUNT(*), AVG(soc), MAX(soc), AVG(pv_w), AVG(load_w), AVG(battery_w),
-	       MAX(COALESCE(curtailed, 0))
+	       MAX(COALESCE(curtailed, 0)), MIN(backfilled)
 	FROM plant_snapshots
 	WHERE power_plant_id = ? AND ts >= ? AND ts < ? + 3600000
 	ON CONFLICT(power_plant_id, hour_start) DO UPDATE SET
 	  samples = excluded.samples, soc_avg = excluded.soc_avg, soc_max = excluded.soc_max,
 	  pv_avg_w = excluded.pv_avg_w, load_avg_w = excluded.load_avg_w,
-	  battery_avg_w = excluded.battery_avg_w, curtailed_reported = excluded.curtailed_reported;`
+	  battery_avg_w = excluded.battery_avg_w, curtailed_reported = excluded.curtailed_reported,
+	  backfilled = excluded.backfilled;`
 	return s.db.WithContext(ctx).Exec(q, plantID, h, plantID, h, h).Error
 }
 
@@ -843,6 +865,7 @@ func (s *Store) PlantHourly(ctx context.Context, plantID string, from, to time.T
 			CurtailedReported: r.CurtailedReported,
 			PVPredictedRawW:   r.PVPredictedRawW,
 			Curtailed:         r.Curtailed,
+			Backfilled:        r.Backfilled,
 		})
 	}
 	return out, nil
@@ -1004,22 +1027,31 @@ type AccuracyRow struct {
 	PredictedW float64   `json:"predicted_w"`
 	ActualW    float64   `json:"actual_w"`
 	Curtailed  bool      `json:"curtailed"`
+	Backfilled bool      `json:"backfilled"`
 }
 
+// Accuracy compares hourly PV predictions with actual PV. Hours that came from
+// a history backfill have no day-ahead forecast, so their prediction is a
+// retrospective PV-model estimate from the measured weather.
 func (s *Store) Accuracy(ctx context.Context, plantID string, from, to time.Time) ([]AccuracyRow, error) {
 	type row struct {
 		HourStart  int64
 		PredictedW float64
 		ActualW    float64
 		Curtailed  bool
+		Backfilled bool
 	}
 	var rows []row
 	err := s.db.WithContext(ctx).
-		Table("pv_predictions AS p").
-		Select("p.hour_start AS hour_start, p.predicted_w AS predicted_w, h.pv_avg_w AS actual_w, COALESCE(h.curtailed, 0) AS curtailed").
-		Joins("JOIN plant_hourly h ON h.power_plant_id = p.power_plant_id AND h.hour_start = p.hour_start").
-		Where("p.power_plant_id = ? AND p.hour_start >= ? AND p.hour_start < ?", plantID, ms(from), ms(to)).
-		Order("p.hour_start ASC").
+		Table("plant_hourly AS h").
+		Select("h.hour_start AS hour_start, "+
+			"COALESCE(p.predicted_w, h.pv_predicted_raw_w * COALESCE(pl.calibration_factor, 1)) AS predicted_w, "+
+			"h.pv_avg_w AS actual_w, COALESCE(h.curtailed, 0) AS curtailed, h.backfilled AS backfilled").
+		Joins("JOIN power_plants pl ON pl.id = h.power_plant_id").
+		Joins("LEFT JOIN pv_predictions p ON p.power_plant_id = h.power_plant_id AND p.hour_start = h.hour_start").
+		Where("h.power_plant_id = ? AND h.hour_start >= ? AND h.hour_start < ?", plantID, ms(from), ms(to)).
+		Where("p.predicted_w IS NOT NULL OR (h.backfilled = ? AND h.pv_predicted_raw_w IS NOT NULL)", true).
+		Order("h.hour_start ASC").
 		Scan(&rows).Error
 	if err != nil {
 		return nil, err
@@ -1031,6 +1063,7 @@ func (s *Store) Accuracy(ctx context.Context, plantID string, from, to time.Time
 			PredictedW: r.PredictedW,
 			ActualW:    r.ActualW,
 			Curtailed:  r.Curtailed,
+			Backfilled: r.Backfilled,
 		})
 	}
 	return out, nil

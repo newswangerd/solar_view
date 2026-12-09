@@ -22,8 +22,11 @@ const forecast = ref<Forecast | null>(null);
 const profiles = ref<LoadProfileWithControl[]>([]);
 const baseLoad = ref<BaseLoadResult | null>(null);
 const message = ref("");
+const backfillMessage = ref("");
+const backfillOK = ref(false);
 const loading = ref(true);
 const running = ref(false);
+const backfilling = ref(false);
 const now = ref(new Date());
 let pollTimer: number | undefined;
 let clockTimer: number | undefined;
@@ -77,6 +80,27 @@ async function runForecast() {
     message.value = err instanceof ApiError ? err.message : String(err);
   } finally {
     running.value = false;
+  }
+}
+
+async function backfillHistory() {
+  backfilling.value = true;
+  backfillMessage.value = "";
+  try {
+    const result = await api.post<{ ok: boolean; error: string }>(
+      `/api/power-plants/${plantId.value}/backfill`,
+    );
+    if (!result.ok) {
+      throw new Error(result.error || "History backfill failed");
+    }
+    backfillOK.value = true;
+    backfillMessage.value = "History backfilled from the plant's plugins.";
+    await load(false);
+  } catch (err) {
+    backfillOK.value = false;
+    backfillMessage.value = err instanceof ApiError ? err.message : String(err);
+  } finally {
+    backfilling.value = false;
   }
 }
 
@@ -360,7 +384,13 @@ const baseLoadData = computed(() => {
         label: "Base load",
         data: result?.hour_w ?? Array(24).fill(0),
         backgroundColor: (result?.source ?? []).map((s) =>
-          s === "learned" ? "#2a9d8f" : s === "profile" ? "#8e7dbe" : "#8b96a5",
+          s === "learned"
+            ? "#2a9d8f"
+            : s === "daily"
+              ? "#457b9d"
+              : s === "profile"
+                ? "#8e7dbe"
+                : "#8b96a5",
         ),
         borderWidth: 0,
       },
@@ -498,6 +528,13 @@ function headerLabel(index: number): string {
     </div>
     <div class="row">
       <span class="muted small">{{ fmtTime(now.toISOString(), tz) }}</span>
+      <button
+        :disabled="backfilling"
+        title="Load up to 7 days of history from this plant's plugins"
+        @click="backfillHistory"
+      >
+        {{ backfilling ? "Backfilling…" : "Backfill history" }}
+      </button>
       <button class="primary" :disabled="running" @click="runForecast">
         {{ running ? "Running…" : "Run forecast now" }}
       </button>
@@ -514,6 +551,9 @@ function headerLabel(index: number): string {
   </nav>
 
   <p v-if="message" class="banner danger">{{ message }}</p>
+  <p v-if="backfillMessage" :class="['banner', backfillOK ? 'info' : 'danger']">
+    {{ backfillMessage }}
+  </p>
   <p v-if="loading" class="muted">Loading…</p>
 
   <template v-else>
@@ -733,8 +773,19 @@ function headerLabel(index: number): string {
           <Bar :data="baseLoadData" :options="baseLoadOptions" />
         </div>
         <p class="small muted">
-          Colours: learned, default, or from a base-load profile. Profiles without a load
+          Colours: learned, daily budget, profile, or default. Profiles without a load
           controller are counted in base load history.
+        </p>
+        <p
+          v-if="plant?.base_load?.daily_kwh && baseLoad?.source?.some((s) => s === 'daily')"
+          class="small muted"
+        >
+          Daily budget: {{ plant.base_load.daily_kwh }} kWh, distributed
+          {{
+            plant.base_load.distribution === "even"
+              ? "evenly across all 24 hours"
+              : "using the historic hourly pattern"
+          }}.
         </p>
       </section>
     </div>

@@ -102,6 +102,7 @@ type plantSnapshotRecord struct {
 	LoadW        float64 `gorm:"not null;column:load_w"`
 	BatteryW     float64 `gorm:"not null;column:battery_w"`
 	Curtailed    *bool
+	Backfilled   bool `gorm:"not null;default:false"`
 }
 
 func (plantSnapshotRecord) TableName() string { return "plant_snapshots" }
@@ -118,6 +119,7 @@ type plantHourlyRecord struct {
 	CurtailedReported bool     `gorm:"not null;default:false"`
 	PVPredictedRawW   *float64 `gorm:"column:pv_predicted_raw_w"` // set by calibration
 	Curtailed         *bool    // set by calibration
+	Backfilled        bool     `gorm:"not null;default:false"`
 }
 
 func (plantHourlyRecord) TableName() string { return "plant_hourly" }

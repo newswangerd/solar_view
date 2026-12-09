@@ -402,10 +402,11 @@ Round SOC values in messages to whole percent. Sort events by `Time`, then `Type
 ## Base load (`internal/baseload`)
 
 `Compute(ctx, store, plant, profiles) (Result, error)` returns
-`Result{ HourW [24]float64; Source [24]string /* "learned" | "default" */; ComputedAt }`.
+`Result{ HourW [24]float64; Source [24]string /* "learned" | "default" | "profile" | "daily" */; ComputedAt }`.
 
 1. Load the `plant_hourly` rows for the last 14 days with
-   `samples >= 0.5 × 3600 / polling.inverter_seconds`.
+   `samples >= 0.5 × 3600 / polling.inverter_seconds`, or that are marked `backfilled`.
+   Backfilled history often has fewer samples per hour than live polling would produce.
 2. For each row, compute `profileW`:
    - Sum over profiles that have a `load_controller_instance_id`:
      the profile's average power over the hour, integrated from `profile_state_log`. Each
@@ -423,11 +424,26 @@ Round SOC values in messages to whole percent. Sort events by `Time`, then `Type
    - If a local hour has ≥ 3 rows: `HourW[h]` = the mean and `Source[h] = "learned"`.
    - Otherwise: `HourW[h] = default_base_load_w` and `Source[h] = "default"`.
 
+**Configured daily budget.** If `base_load.daily_kwh > 0`, the learned/default result is
+replaced by a fixed daily energy budget. Every hour gets `Source[h] = "daily"`.
+
+- `distribution = "even"`: every local hour gets `daily_kwh × 1000 / 24` W, so the energy
+  over 24 hours is exactly `daily_kwh` kWh.
+- `distribution = "history"`: weight each local hour by its average base load from the same
+  14-day history. Hourly power is `daily_kwh × 1000 × avg[h] / Σ avg`. Hours with no usable
+  history get 0. If no hour has usable history, fall back to an even split. Example: 10 kWh
+  with half the historical draw in 09:00 and half in 13:00 gives 5,000 W in each of those
+  hours and 0 W in the others.
+
+`avg[h]` uses the same per-row base load as learning (`load_avg_w − profileW`), but does not
+require the ≥ 3 rows threshold; any hour with at least one usable row participates.
+
 **Base load from a built-in.** If the plant has an enabled `base_load` built-in profile, the
-engine uses that profile instead of this `Result`. In that case `GET .../base-load` returns
-`source[h] = "profile"` for every hour, with `hour_w` = the profile's power evaluated at each
-local hour (`baseload.SourceProfile`). Learning still runs, so switching the built-in off
-falls back to learned values immediately.
+engine uses that profile instead of both the daily budget and the learned result. In that case
+`GET .../base-load` returns `source[h] = "profile"` for every hour, with `hour_w` = the
+profile's power evaluated at each local hour (`baseload.SourceProfile`). The learned/daily
+result remains available, so switching the built-in off falls back to the configured daily
+budget or learned values immediately.
 
 **History.** Built-in profiles are never subtracted during base load learning. They have no
 on/off history, and a constant base load is exactly what learning measures.

@@ -137,6 +137,7 @@ func (s *Server) createPlant(w http.ResponseWriter, r *http.Request) {
 		s.writeInternal(w, r, err)
 		return
 	}
+	s.backfillPlant(r.Context(), p.ID)
 	s.afterPlantChange(p.ID)
 	stored, err := s.Store.GetPlant(r.Context(), p.ID)
 	if err != nil {
@@ -171,6 +172,7 @@ func (s *Server) updatePlant(w http.ResponseWriter, r *http.Request) {
 		s.writeInternal(w, r, err)
 		return
 	}
+	s.backfillPlant(r.Context(), p.ID)
 	s.afterPlantChange(p.ID)
 	stored, err := s.Store.GetPlant(r.Context(), p.ID)
 	if err != nil {
@@ -239,6 +241,21 @@ func (s *Server) afterPlantChange(id string) {
 	if s.Runner != nil {
 		s.Runner.InvalidatePlant(id)
 		s.Runner.Trigger(id)
+	}
+}
+
+// backfillPlant loads a week of plugin history when the plant has never had a
+// snapshot. It is done before normal polling starts so a newly created plant
+// does not race its first live sample against its initial history. Failures are
+// logged and do not block plant creation.
+func (s *Server) backfillPlant(ctx context.Context, id string) {
+	if s.Scheduler == nil {
+		return
+	}
+	backfillCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := s.Scheduler.BackfillPlant(backfillCtx, id); err != nil {
+		s.Log.Warn("backfilling plant history", "plant_id", id, "err", err)
 	}
 }
 
@@ -420,6 +437,48 @@ func (s *Server) runForecast(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, f)
 }
 
+// backfillPlantHistory force-loads up to a week of history from the plant's
+// plugins, even when snapshots already exist.
+func (s *Server) backfillPlantHistory(w http.ResponseWriter, r *http.Request) {
+	plantID := r.PathValue("id")
+	if _, err := s.Store.GetPlant(r.Context(), plantID); errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "power plant not found", nil)
+		return
+	} else if err != nil {
+		s.writeInternal(w, r, err)
+		return
+	}
+	if s.Scheduler == nil {
+		writeError(w, http.StatusInternalServerError, "internal", "history backfill is unavailable", nil)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	if err := s.Scheduler.ForceBackfillPlant(ctx, plantID); err != nil {
+		s.Log.Warn("manual plant history backfill failed", "plant_id", plantID, "err", err)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":    false,
+			"error": err.Error(),
+		})
+		return
+	}
+	if _, ok, err := s.Store.LatestPlantSnapshot(ctx, plantID); err != nil {
+		s.writeInternal(w, r, err)
+		return
+	} else if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":    false,
+			"error": "no history was available from the plant's plugins",
+		})
+		return
+	}
+	if s.Runner != nil {
+		s.Runner.InvalidatePlant(plantID)
+		s.Runner.Trigger(plantID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "error": ""})
+}
+
 func (s *Server) getAccuracy(w http.ResponseWriter, r *http.Request) {
 	days := 14
 	if v := r.URL.Query().Get("days"); v != "" {
@@ -455,17 +514,6 @@ func (s *Server) getBaseLoad(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	if hourW, ok, err := baseload.ResultFromProfile(plant, profiles); err != nil {
-		s.writeInternal(w, r, err)
-		return
-	} else if ok {
-		var source [24]string
-		for i := range source {
-			source[i] = baseload.SourceProfile
-		}
-		writeJSON(w, http.StatusOK, baseload.Result{HourW: hourW, Source: source, ComputedAt: now})
-		return
-	}
 	result, err := baseload.Compute(r.Context(), s.Store, plant, profiles, now)
 	if err != nil {
 		s.writeInternal(w, r, err)

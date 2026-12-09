@@ -11,6 +11,9 @@ const route = useRoute();
 const plantId = String(route.params.id);
 const plant = ref<PowerPlant | null>(null);
 const message = ref("");
+const backfillMessage = ref("");
+const backfillOK = ref(false);
+const backfilling = ref(false);
 const loading = ref(false);
 const range = ref<"24h" | "7d" | "30d" | "custom">("24h");
 const customFrom = ref("");
@@ -91,6 +94,27 @@ function setRange(value: "24h" | "7d" | "30d" | "custom") {
     const now = new Date();
     if (!customFrom.value) customFrom.value = isoLocalInput(new Date(now.getTime() - 24 * 3600 * 1000));
     if (!customTo.value) customTo.value = isoLocalInput(now);
+  }
+}
+
+async function backfillHistory() {
+  backfilling.value = true;
+  backfillMessage.value = "";
+  try {
+    const result = await api.post<{ ok: boolean; error: string }>(
+      `/api/power-plants/${plantId}/backfill`,
+    );
+    if (!result.ok) {
+      throw new Error(result.error || "History backfill failed");
+    }
+    backfillOK.value = true;
+    backfillMessage.value = "History backfilled from the plant's plugins.";
+    await load();
+  } catch (err) {
+    backfillOK.value = false;
+    backfillMessage.value = err instanceof ApiError ? err.message : String(err);
+  } finally {
+    backfilling.value = false;
   }
 }
 
@@ -202,11 +226,22 @@ const socOptions = computed(() => ({
         <input v-model="customTo" type="datetime-local" />
         <button class="primary" @click="load">Load</button>
       </template>
+      <span class="spacer"></span>
+      <button
+        :disabled="backfilling"
+        title="Load up to 7 days of history from this plant's plugins"
+        @click="backfillHistory"
+      >
+        {{ backfilling ? "Backfilling…" : "Backfill history" }}
+      </button>
       <span v-if="loading" class="muted small">Loading…</span>
     </div>
   </section>
 
   <p v-if="message" class="banner danger">{{ message }}</p>
+  <p v-if="backfillMessage" :class="['banner', backfillOK ? 'info' : 'danger']">
+    {{ backfillMessage }}
+  </p>
   <p v-if="points.length === 0 && !loading" class="muted">No historical data in this range.</p>
 
   <template v-else>

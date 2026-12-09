@@ -20,6 +20,7 @@ const (
 	SourceLearned = "learned"
 	SourceDefault = "default"
 	SourceProfile = "profile" // a base_load built-in profile overrides learning
+	SourceDaily   = "daily"   // a configured daily energy budget
 )
 
 // MaxAge is how long a cached Result is used.
@@ -41,6 +42,18 @@ func Compute(ctx context.Context, s *store.Store, plant model.PowerPlant, profil
 	}
 	r.ComputedAt = now
 
+	// An explicit base-load profile is the most specific setting and wins over
+	// both learned history and a configured daily budget.
+	if hourW, ok, err := ResultFromProfile(plant, profiles); err != nil {
+		return Result{}, err
+	} else if ok {
+		for h := range r.HourW {
+			r.HourW[h] = hourW[h]
+			r.Source[h] = SourceProfile
+		}
+		return r, nil
+	}
+
 	from := now.AddDate(0, 0, -14)
 	rows, err := s.PlantHourly(ctx, plant.ID, from, now)
 	if err != nil {
@@ -52,7 +65,7 @@ func Compute(ctx context.Context, s *store.Store, plant model.PowerPlant, profil
 	counts := [24]int{}
 
 	for _, row := range rows {
-		if float64(row.Samples) < minSamples {
+		if float64(row.Samples) < minSamples && !row.Backfilled {
 			continue
 		}
 		profileW := 0.0
@@ -71,6 +84,12 @@ func Compute(ctx context.Context, s *store.Store, plant model.PowerPlant, profil
 		sums[h] += base
 		counts[h]++
 	}
+
+	if plant.BaseLoad.DailyKWh > 0 {
+		distributeDaily(&r, plant, sums, counts)
+		return r, nil
+	}
+
 	for h := 0; h < 24; h++ {
 		if counts[h] >= 3 {
 			r.HourW[h] = sums[h] / float64(counts[h])
@@ -78,6 +97,36 @@ func Compute(ctx context.Context, s *store.Store, plant model.PowerPlant, profil
 		}
 	}
 	return r, nil
+}
+
+// distributeDaily splits a configured daily base-load budget across local
+// hours. "even" gives every hour the same power. "history" weights each hour by
+// its average base load over the last 14 days, so the total energy still equals
+// the configured daily budget. With no usable history it falls back to even.
+func distributeDaily(r *Result, plant model.PowerPlant, sums [24]float64, counts [24]int) {
+	totalWh := plant.BaseLoad.DailyKWh * 1000
+	if plant.BaseLoad.Distribution != model.BaseLoadDistributionEven {
+		averages := [24]float64{}
+		total := 0.0
+		for h := 0; h < 24; h++ {
+			if counts[h] == 0 {
+				continue
+			}
+			averages[h] = sums[h] / float64(counts[h])
+			total += averages[h]
+		}
+		if total > 0 {
+			for h := 0; h < 24; h++ {
+				r.HourW[h] = totalWh * averages[h] / total
+				r.Source[h] = SourceDaily
+			}
+			return
+		}
+	}
+	for h := 0; h < 24; h++ {
+		r.HourW[h] = totalWh / 24
+		r.Source[h] = SourceDaily
+	}
 }
 
 // profileWatts returns the profile's average power over the hour starting at

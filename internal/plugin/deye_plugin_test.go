@@ -35,6 +35,8 @@ func TestDeyeStationPlugin(t *testing.T) {
 	var tokenCalls atomic.Int32
 	var listCalls atomic.Int32
 	var latestCalls atomic.Int32
+	var historyCalls atomic.Int32
+	historyBase := time.Now().UTC().Truncate(time.Hour)
 	passwordHash := sha256.Sum256([]byte("pässwörd"))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -88,6 +90,40 @@ func TestDeyeStationPlugin(t *testing.T) {
 				"chargePower":      500.0,
 				"dischargePower":   0.0,
 				"batteryPower":     999.0, // deliberately contradicted by charge/discharge
+			})
+		case "/v1.0/station/history/power":
+			historyCalls.Add(1)
+			var body struct {
+				StationID      int64 `json:"stationId"`
+				StartTimestamp int64 `json:"startTimestamp"`
+				EndTimestamp   int64 `json:"endTimestamp"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("history body: %v", err)
+			}
+			if body.StationID != 321 || body.EndTimestamp <= body.StartTimestamp {
+				t.Errorf("history request = %+v", body)
+			}
+			writeTestJSON(w, map[string]any{
+				"success": true,
+				"stationDataItems": []any{
+					map[string]any{
+						"timeStamp":        historyBase.Add(-2 * time.Hour).Format(time.RFC3339),
+						"generationPower":  1000.0,
+						"consumptionPower": 500.0,
+						"batterySOC":       60.0,
+						"chargePower":      0.0,
+						"dischargePower":   300.0,
+					},
+					map[string]any{
+						"timeStamp":        historyBase.Add(-time.Hour).Format(time.RFC3339),
+						"generationPower":  1200.0,
+						"consumptionPower": 600.0,
+						"batterySOC":       62.0,
+						"chargePower":      200.0,
+						"dischargePower":   0.0,
+					},
+				},
 			})
 		case "/v1.0/device/latest":
 			t.Errorf("device/latest must not be used by the whole-station plugin")
@@ -143,6 +179,25 @@ func TestDeyeStationPlugin(t *testing.T) {
 	}
 	if tokenCalls.Load() != 1 || latestCalls.Load() != 1 || listCalls.Load() != 0 {
 		t.Fatalf("calls token=%d list=%d latest=%d", tokenCalls.Load(), listCalls.Load(), latestCalls.Load())
+	}
+
+	// A wide range uses the station history endpoint and returns every sample.
+	history, err := host.FetchInverter(context.Background(), inst, to.Add(-7*24*time.Hour), to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 2 {
+		t.Fatalf("history snapshots = %+v", history)
+	}
+	if history[0].PVPowerW != 1000 || history[0].LoadPowerW != 500 ||
+		history[0].BatteryPowerW != 300 || history[0].StateOfChargePct != 60 {
+		t.Fatalf("history[0] = %+v", history[0])
+	}
+	if history[1].BatteryPowerW != -200 {
+		t.Fatalf("history[1] battery = %v, want -200", history[1].BatteryPowerW)
+	}
+	if historyCalls.Load() != 1 {
+		t.Fatalf("history calls = %d", historyCalls.Load())
 	}
 
 	// The access token and station id are cached; a second poll must not log in

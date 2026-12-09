@@ -45,6 +45,7 @@ function blankPlant(): PowerPlant {
     inverter: { max_output_w: 5000, idle_w: 40 },
     system_losses_pct: 14,
     default_base_load_w: 300,
+    base_load: { daily_kwh: 0, distribution: "history" },
     forecast: { horizon_hours: 168, step_minutes: 60, stale_after_minutes: 15 },
     polling: { inverter_seconds: 60, weather_seconds: 3600 },
     alert_rules: [],
@@ -72,6 +73,8 @@ async function load() {
       if (!Array.isArray(plant.arrays)) plant.arrays = [];
       if (!Array.isArray(plant.inverters)) plant.inverters = [];
       if (!Array.isArray(plant.alert_rules)) plant.alert_rules = [];
+      if (!plant.base_load) plant.base_load = { daily_kwh: 0, distribution: "history" };
+      if (!plant.base_load.distribution) plant.base_load.distribution = "history";
     }
   } catch (err) {
     message.value = String(err);
@@ -382,15 +385,55 @@ async function deletePlant() {
     </section>
 
     <section class="card">
+      <h2>Base load</h2>
+      <p class="hint">
+        Always-on load that is not covered by a load profile. Leave the daily base load at 0 to
+        learn it from history. Set a daily energy budget to distribute a fixed amount of energy
+        across the day instead.
+      </p>
+      <div class="grid cols-2">
+        <div class="field">
+          <label>Daily base load (kWh)</label>
+          <input v-model.number="plant.base_load.daily_kwh" type="number" min="0" step="0.1" />
+          <span class="help">For example, 10 kWh is 10,000 Wh over the day. 0 disables the budget.</span>
+          <span v-if="fieldError('base_load.daily_kwh')" class="error">
+            {{ fieldError("base_load.daily_kwh") }}
+          </span>
+        </div>
+        <div class="field">
+          <label>Distribution</label>
+          <select v-model="plant.base_load.distribution" :disabled="!plant.base_load.daily_kwh">
+            <option value="history">Match the historic hourly pattern</option>
+            <option value="even">Evenly across all 24 hours</option>
+          </select>
+          <span class="help">
+            Matching history gives each hour a share based on its average load over the last 14
+            days; hours with no history get 0. If no hour has usable history it falls back to an
+            even split.
+          </span>
+          <span v-if="fieldError('base_load.distribution')" class="error">
+            {{ fieldError("base_load.distribution") }}
+          </span>
+        </div>
+        <div class="field">
+          <label>Default base load (W)</label>
+          <input v-model.number="plant.default_base_load_w" type="number" step="10" min="0" />
+          <span class="help">
+            Fallback for hours without enough history when no daily budget is configured.
+          </span>
+          <span v-if="fieldError('default_base_load_w')" class="error">
+            {{ fieldError("default_base_load_w") }}
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
       <h2>Advanced</h2>
       <div class="grid cols-3">
         <div class="field">
           <label>System losses (%)</label>
           <input v-model.number="plant.system_losses_pct" type="number" step="0.5" />
-        </div>
-        <div class="field">
-          <label>Default base load (W)</label>
-          <input v-model.number="plant.default_base_load_w" type="number" step="10" />
         </div>
         <div class="field">
           <label>Forecast horizon (hours)</label>

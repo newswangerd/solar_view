@@ -266,6 +266,11 @@ a controller end up in the learned base load.
 The learned value is averaged by hour of day over a trailing window (default 14 days). Until
 enough history exists, a user-configured constant base load is used.
 
+A plant can instead be given a **daily base-load budget** in kWh. The budget is split across
+the 24 local hours either evenly or in proportion to the historic base-load pattern for each
+hour. For example, 10 kWh with all historical draw in 09:00–10:00 and 13:00–14:00 gives
+5,000 W in each of those hours. A base-load built-in profile still takes precedence.
+
 ## Forecast Engine
 
 The forecast engine runs a time-stepped simulation for each power plant over the forecast
@@ -546,6 +551,10 @@ it replaces the learned base load for the power plant. More built-ins will be ad
 ## Storage and Scheduling
 
 - Snapshots, configuration and forecasts are stored in SQLite.
+- When a power plant has no snapshot history, its inverter plugins are asked for up to the
+  previous week of data and the results are stored as plant history. Multiple inverters are
+  combined into hourly plant snapshots. Backfilled hours participate in base-load learning,
+  PV calibration and forecast accuracy.
 - Inverter plugins are polled every minute and weather plugins every hour (both configurable
   per power plant).
 - Raw Power Plant Snapshots are kept for 90 days and hourly aggregates are kept indefinitely.
@@ -625,7 +634,8 @@ The following views need to be supported:
 - Add, edit, reorder (priority) and delete load profiles for a power plant
 - View the current state and the predicted power production, usage and state of charge for
   the upcoming week, including forecast events
-- View historical data
+- View historical data, with a manual button to load up to a week of history from the
+  plant's plugins
 - View predicted vs. actual production, to show forecast accuracy
 
 ## Open Questions

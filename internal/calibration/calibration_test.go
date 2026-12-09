@@ -79,6 +79,46 @@ func insertHour(t *testing.T, s *store.Store, plant model.PowerPlant, hour time.
 	}
 }
 
+// insertBackfilledHour is insertHour with the snapshot marked as imported by
+// the history backfill.
+func insertBackfilledHour(t *testing.T, s *store.Store, plant model.PowerPlant, hour time.Time, actualPV, ghi float64) {
+	t.Helper()
+	ctx := context.Background()
+	poa := 1000.0
+	if ghi <= 0 {
+		poa = 0
+	}
+	temp := 25 - poa/25
+	if err := s.UpsertWeatherSnapshots(ctx, []model.WeatherSnapshot{{
+		PowerPlantID: plant.ID,
+		Kind:         model.WeatherKindObservation,
+		IssuedAt:     hour.Add(time.Hour),
+		PeriodStart:  hour,
+		PeriodEnd:    hour.Add(time.Hour),
+		Source:       "test",
+		Values: model.WeatherValues{
+			GHI:         ghi,
+			Temperature: temp,
+			WindSpeed:   0,
+			SnowDepth:   0,
+			POAIrradiance: map[string]float64{
+				"a": poa,
+			},
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertPlantSnapshot(ctx, model.PlantSnapshot{
+		PowerPlantID: plant.ID, Timestamp: hour, StateOfChargePct: 50,
+		PVPowerW: actualPV, Backfilled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RollupHour(ctx, plant.ID, hour); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCalibrationFactor(t *testing.T) {
 	ctx := context.Background()
 	s, plant := setupPlant(t)
@@ -113,6 +153,28 @@ func TestCalibrationFactor(t *testing.T) {
 	updated, _ = s.GetPlant(ctx, plant.ID)
 	if math.Abs(updated.CalibrationFactor-1.5) > 1e-9 {
 		t.Fatalf("clamped factor = %v, want 1.5", updated.CalibrationFactor)
+	}
+}
+
+func TestCalibrationUsesBackfilledHours(t *testing.T) {
+	ctx := context.Background()
+	s, plant := setupPlant(t)
+	plant.ID = "p2"
+	plant.Polling.InverterSeconds = 60 // a live hour would need 30 samples
+	if err := s.CreatePlant(ctx, plant); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Hour)
+	for i := 0; i < 24; i++ {
+		insertBackfilledHour(t, s, plant, now.Add(time.Duration(i-24)*time.Hour), 800, 1000)
+	}
+	cal := &Calibrator{Store: s, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return now }}
+	if err := cal.Run(ctx, plant.ID); err != nil {
+		t.Fatal(err)
+	}
+	updated, _ := s.GetPlant(ctx, plant.ID)
+	if math.Abs(updated.CalibrationFactor-0.8) > 1e-9 {
+		t.Fatalf("factor = %v, want 0.8 from backfilled hours", updated.CalibrationFactor)
 	}
 }
 

@@ -32,6 +32,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/power-plants/{id}/weather", s.getWeather)
 	mux.HandleFunc("GET /api/power-plants/{id}/forecast", s.getForecast)
 	mux.HandleFunc("POST /api/power-plants/{id}/forecast/run", s.runForecast)
+	mux.HandleFunc("POST /api/power-plants/{id}/backfill", s.backfillPlantHistory)
 	mux.HandleFunc("GET /api/power-plants/{id}/accuracy", s.getAccuracy)
 	mux.HandleFunc("GET /api/power-plants/{id}/base-load", s.getBaseLoad)
 	mux.HandleFunc("GET /api/power-plants/{id}/alerts", s.getPlantAlerts)

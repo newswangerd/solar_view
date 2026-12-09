@@ -25,6 +25,7 @@ Example JSON (as used by the API):
   "inverter": { "max_output_w": 5000, "idle_w": 40 },
   "system_losses_pct": 14,
   "default_base_load_w": 300,
+  "base_load": { "daily_kwh": 0, "distribution": "history" },
   "forecast": { "horizon_hours": 168, "step_minutes": 60, "stale_after_minutes": 15 },
   "polling": { "inverter_seconds": 60, "weather_seconds": 3600 },
   "alert_rules": [],
@@ -51,6 +52,7 @@ Example JSON (as used by the API):
 | `arrays[].temperature_coefficient_pct_per_c` | `-0.4` |
 | `battery.round_trip_efficiency_pct` | `90` |
 | `system_losses_pct` | `14` (note: an explicit `0` is replaced with 14; accept this) |
+| `base_load.distribution` | `"history"` |
 | `forecast.horizon_hours` | `168` |
 | `forecast.step_minutes` | `60` |
 | `forecast.stale_after_minutes` | `15` |
@@ -88,6 +90,8 @@ message. Return **all** errors, not just the first.
 | `inverter.idle_w` | 0 … 1000 |
 | `system_losses_pct` | 0 … 50 |
 | `default_base_load_w` | ≥ 0 |
+| `base_load.daily_kwh` | 0 … 10000 (0 disables the daily budget) |
+| `base_load.distribution` | `"even"` or `"history"` |
 | `forecast.horizon_hours` | 24 … 336 |
 | `forecast.step_minutes` | one of 15, 30, 60 |
 | `forecast.stale_after_minutes` | 1 … 1440 |

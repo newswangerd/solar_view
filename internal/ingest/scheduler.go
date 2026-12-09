@@ -33,13 +33,17 @@ type Scheduler struct {
 	Host        *plugin.Host
 	Runner      Triggerer
 	Controllers ControllerPoller
+	Calibrator  Calibrator
 	Log         *slog.Logger
 	Now         func() time.Time
 
-	mu     sync.Mutex
-	parent context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	mu         sync.Mutex
+	parent     context.Context
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	backfillWG sync.WaitGroup
+
+	backfillMu sync.Mutex
 }
 
 // Start remembers the parent context and starts the jobs.
@@ -47,7 +51,23 @@ func (s *Scheduler) Start(ctx context.Context) {
 	s.mu.Lock()
 	s.parent = ctx
 	s.mu.Unlock()
+
+	// Capture plants that have never received a snapshot before normal polling
+	// can create their first current snapshot. Those are backfilled with a week
+	// of plugin history in the background.
+	missing := s.plantsWithoutHistory(ctx)
 	s.Reload()
+	if len(missing) > 0 {
+		s.backfillWG.Add(1)
+		go func() {
+			defer s.backfillWG.Done()
+			for _, plantID := range missing {
+				if err := s.backfillPlant(ctx, plantID, true); err != nil {
+					s.Log.Warn("backfilling plant history", "plant_id", plantID, "err", err)
+				}
+			}
+		}()
+	}
 }
 
 func (s *Scheduler) now() time.Time {
@@ -165,6 +185,7 @@ func (s *Scheduler) Stop() {
 		s.wg.Wait()
 		s.cancel = nil
 	}
+	s.backfillWG.Wait()
 }
 
 // runInverterJob implements docs/spec/04-ingestion.md § Inverter job.

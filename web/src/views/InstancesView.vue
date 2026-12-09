@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { useRoute } from "vue-router";
 import { api, ApiError } from "../api";
 import type {
   PluginDescription,
@@ -8,6 +9,7 @@ import type {
   PowerPlant,
 } from "../types";
 
+const route = useRoute();
 const instances = ref<PluginInstance[]>([]);
 const plugins = ref<PluginDescription[]>([]);
 const plants = ref<PowerPlant[]>([]);
@@ -55,7 +57,12 @@ async function load() {
   }
 }
 
-onMounted(load);
+onMounted(() => {
+  if (route.query.oauth === "error") {
+    message.value = String(route.query.message ?? "OAuth connection failed");
+  }
+  void load();
+});
 
 function pluginTitle(name: string): string {
   return plugins.value.find((p) => p.name === name)?.title ?? name;

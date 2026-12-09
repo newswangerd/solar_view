@@ -37,10 +37,21 @@ export interface PluginDescription {
   title: string;
   description: string;
   config_schema: unknown;
+  oauth: boolean;
   bundled: boolean;
   load_error: string;
   last_reload_error: string;
   loaded_at: string;
+}
+
+export interface OAuthStatus {
+  connected: boolean;
+  scope: string;
+  expires_at: string | null;
+  connected_at: string | null;
+  refreshed_at: string | null;
+  redirect_uri: string;
+  manual_redirect: boolean;
 }
 
 export interface InverterLink {
